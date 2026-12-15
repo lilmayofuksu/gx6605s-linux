@@ -1,0 +1,154 @@
+From 9d7ee2a9f325c93498f81665b70b73b14047b246 Mon Sep 17 00:00:00 2001
+From: gcc6-port <gcc6@localhost>
+Date: Tue, 15 Dec 2026 10:54:55 +0300
+Subject: [PATCH 2/3] gcc6: mechanical rewrites (output of
+ contrib/gcc6/backport.sh)
+
+---
+ src/adapter.h               |  6 +++---
+ src/dvb.cpp                 |  6 +++---
+ src/utils.h                 |  2 +-
+ src/utils/logging/logging.h | 16 ++++++++--------
+ src/utils/testing.h         |  2 +-
+ 5 files changed, 16 insertions(+), 16 deletions(-)
+
+diff --git a/src/adapter.h b/src/adapter.h
+index 788f083..6b83f39 100644
+--- a/src/adapter.h
++++ b/src/adapter.h
+@@ -74,7 +74,7 @@ typedef struct struct_pid {
+ typedef struct struct_adapter adapter;
+ struct struct_adapter {
+     // is_adapter_active() and others read it without the adapter lock
+-    std::atomic<char> enabled = 0;
++    std::atomic<char> enabled{0};
+     SMutex mutex;
+     char type; // available on the system
+     int fe = -1, dmx, dvr = -1;
+@@ -90,7 +90,7 @@ struct struct_adapter {
+     int pids_updates;
+     // Monotonic source for SPid.order on this adapter, atomic so
+     // concurrent mark_pid_add calls never share or lose a value.
+-    std::atomic<uint32_t> pid_order_seq = 0;
++    std::atomic<uint32_t> pid_order_seq{0};
+     // 0 means unordered: skip it even when the sequence wraps.
+     uint32_t next_pid_order() {
+         uint32_t seq =
+@@ -104,7 +104,7 @@ struct struct_adapter {
+     transponder tp;
+     SPid pids[MAX_PIDS];
+     // Writers take ca_mask_mutex; readers re-read every pass.
+-    std::atomic<int> ca_mask = 0;
++    std::atomic<int> ca_mask{0};
+     int master_sid; // first SID, the one that controls the tuning
+     int sid_cnt;    // number of streams
+     int sock, fe_sock;
+diff --git a/src/dvb.cpp b/src/dvb.cpp
+index 5b8fc74..213dfd7 100644
+--- a/src/dvb.cpp
++++ b/src/dvb.cpp
+@@ -1317,7 +1317,7 @@ int dvb_tune(int aid, transponder *tp) {
+         ADD_PROP2(
+             DTV_STREAM_ID,
+             tp->plp_isi.has_value()
+-                ? std::optional(tp->plp_isi.value() |
++                ? std::make_optional(tp->plp_isi.value() |
+                                 (tp->pls_code.value_or(0) << 8) |
+                                 (tp->pls_mode.value_or(PLS_MODE_ROOT) << 26))
+                 : std::optional<int>())
+@@ -1366,7 +1366,7 @@ int dvb_tune(int aid, transponder *tp) {
+         ADD_PROP2(DTV_HIERARCHY, std::make_optional(HIERARCHY_AUTO))
+ #if DVBAPIVERSION >= 0x0502
+         ADD_PROP2(DTV_STREAM_ID, tp->plp_isi.has_value()
+-                                     ? std::optional(tp->plp_isi.value() & 0xFF)
++                                     ? std::make_optional(tp->plp_isi.value() & 0xFF)
+                                      : std::optional<int>())
+ #endif
+ 
+@@ -1423,7 +1423,7 @@ int dvb_tune(int aid, transponder *tp) {
+ #if DVBAPIVERSION >= 0x0502
+         ADD_PROP2(DTV_STREAM_ID,
+                   tp->plp_isi.has_value()
+-                      ? std::optional((tp->plp_isi.value() & 0xFF) |
++                      ? std::make_optional((tp->plp_isi.value() & 0xFF) |
+                                       ((tp->ds.value_or(0) & 0xFF) << 8))
+                       : std::optional<int>())
+ #endif
+diff --git a/src/utils.h b/src/utils.h
+index d03545c..1ec8a9f 100644
+--- a/src/utils.h
++++ b/src/utils.h
+@@ -165,7 +165,7 @@ typedef int (*myioctl)(int fd, unsigned long req, ...);
+ #include <sys/ioctl.h>
+ #ifdef TESTING
+ #define writev(a, b, c) _writev(a, b, c)
+-#define ioctl(fd, ...) _ioctl(fd __VA_OPT__(, ) __VA_ARGS__)
++#define ioctl(fd, ...) _ioctl(fd, ##__VA_ARGS__)
+ #endif
+ 
+ #ifdef UTILS_C
+diff --git a/src/utils/logging/logging.h b/src/utils/logging/logging.h
+index 36d0433..f946843 100644
+--- a/src/utils/logging/logging.h
++++ b/src/utils/logging/logging.h
+@@ -50,36 +50,36 @@ extern __thread int thread_index;
+     {                                                                          \
+         thread_info[thread_index].last_log = a;                                \
+         if ((level) & opts.log)                                                \
+-            _log(__FILE__, __LINE__, a __VA_OPT__(, ) __VA_ARGS__);            \
++            _log(__FILE__, __LINE__, a, ##__VA_ARGS__);            \
+     }
+ 
+-#define LOGM(a, ...) LOGL(DEFAULT_LOG, a __VA_OPT__(, ) __VA_ARGS__)
++#define LOGM(a, ...) LOGL(DEFAULT_LOG, a, ##__VA_ARGS__)
+ 
+-#define LOG(a, ...) LOGL(1, a __VA_OPT__(, ) __VA_ARGS__)
++#define LOG(a, ...) LOGL(1, a, ##__VA_ARGS__)
+ 
+ #define DEBUGL(level, a, ...)                                                  \
+     {                                                                          \
+         thread_info[thread_index].last_log = a;                                \
+         if ((level) & opts.debug)                                              \
+-            _log(__FILE__, __LINE__, a __VA_OPT__(, ) __VA_ARGS__);            \
++            _log(__FILE__, __LINE__, a, ##__VA_ARGS__);            \
+     }
+-#define DEBUGM(a, ...) DEBUGL(DEFAULT_LOG, a __VA_OPT__(, ) __VA_ARGS__)
++#define DEBUGM(a, ...) DEBUGL(DEFAULT_LOG, a, ##__VA_ARGS__)
+ 
+ #define LOG0(a, ...)                                                           \
+     {                                                                          \
+         thread_info[thread_index].last_log = a;                                \
+-        _log(__FILE__, __LINE__, a __VA_OPT__(, ) __VA_ARGS__);                \
++        _log(__FILE__, __LINE__, a, ##__VA_ARGS__);                \
+     }
+ 
+ #define FAIL(a, ...)                                                           \
+     {                                                                          \
+-        LOG0(a __VA_OPT__(, ) __VA_ARGS__);                                    \
++        LOG0(a, ##__VA_ARGS__);                                    \
+         unlink(pid_file);                                                      \
+         exit(1);                                                               \
+     }
+ #define LOG_AND_RETURN(rc, a, ...)                                             \
+     {                                                                          \
+-        LOG(a __VA_OPT__(, ) __VA_ARGS__);                                     \
++        LOG(a, ##__VA_ARGS__);                                     \
+         return rc;                                                             \
+     }
+ 
+diff --git a/src/utils/testing.h b/src/utils/testing.h
+index 7f62b10..35a0f88 100644
+--- a/src/utils/testing.h
++++ b/src/utils/testing.h
+@@ -6,7 +6,7 @@
+     {                                                                          \
+         int _tmp_var;                                                          \
+         if ((_tmp_var = (a))) {                                                \
+-            LOG(#a " failed with message: " str __VA_OPT__(, ) __VA_ARGS__);   \
++            LOG(#a " failed with message: " str, ##__VA_ARGS__);   \
+             return _tmp_var;                                                   \
+         } else                                                                 \
+             LOG("%-40s OK", #a);                                               \
+-- 
+2.47.3
+

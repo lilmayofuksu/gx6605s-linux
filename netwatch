@@ -1,0 +1,15 @@
+#!/bin/sh
+# Start DHCP on every network interface as it appears (RTL8152 eth0, phone
+# USB tethering: rndis_host/cdc_ncm -> usb0, ipheth -> ethN), and again if
+# its udhcpc died (interface unplugged and replugged).
+while :; do
+	for d in /sys/class/net/*; do
+		i=${d##*/}
+		[ -e "$d/device" ] || continue	# real (USB) devices only, not lo/sit0
+		p=/run/udhcpc.$i.pid
+		[ -f $p ] && kill -0 $(cat $p) 2>/dev/null && continue
+		ip link set "$i" up 2>/dev/null
+		udhcpc -b -S -i "$i" -p $p >/dev/null 2>&1
+	done
+	sleep 5
+done

@@ -1,0 +1,32 @@
+--- a/drivers/tty/serial/earlycon.c
++++ b/drivers/tty/serial/earlycon.c
+@@ -15,6 +15,9 @@
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/serial_core.h>
++#if defined(CONFIG_CSKY) && defined(CONFIG_CPU_CK610)
++#include <abi/ckmmu.h>
++#endif
+ #include <linux/sizes.h>
+ #include <linux/of.h>
+ #include <linux/of_fdt.h>
+@@ -43,6 +46,19 @@
+ 	set_fixmap_io(FIX_EARLYCON_MEM_BASE, paddr & PAGE_MASK);
+ 	base = (void __iomem *)__fix_to_virt(FIX_EARLYCON_MEM_BASE);
+ 	base += paddr & ~PAGE_MASK;
++#elif defined(CONFIG_CSKY) && defined(CONFIG_CPU_CK610)
++	/*
++	 * C-SKY CK610: ioremap() is not usable this early. SETUP_MMU leaves
++	 * MSA1 (SSEG1, VA 0xa0000000) disabled; enable it as an uncached window
++	 * onto physical 0..512 MB (BA=0, C=0, D=1, V=1). The kernel does not
++	 * use that VA range when RAM is below 512 MB. Debug aid only.
++	 */
++	if (paddr < 0x20000000) {
++		write_mmu_msa1(0x6);
++		base = (void __iomem *)(0xa0000000 + (unsigned long)paddr);
++	} else {
++		base = ioremap(paddr, size);
++	}
+ #else
+ 	base = ioremap(paddr, size);
+ #endif

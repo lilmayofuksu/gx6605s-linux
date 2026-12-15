@@ -1,0 +1,15 @@
+#!/bin/sh
+# Satellite signal logger: sweeps 7 reference transponders every 10 min while
+# the tuner is free, logs the tuned TP read-only every minute while minisatip
+# has it. Daily logs in /var/log/gxmon/YYYY-MM-DD.log (UTC).
+case "$1" in
+start)
+	[ -c /dev/dvb/adapter0/frontend0 ] && /usr/bin/gxmon -o /var/log/gxmon </dev/null >/dev/null 2>&1 &
+	;;
+stop)
+	killall gxmon 2>/dev/null
+	;;
+restart)
+	"$0" stop; sleep 1; "$0" start
+	;;
+esac

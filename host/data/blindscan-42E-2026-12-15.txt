@@ -1,0 +1,86 @@
+box at 10.143.80.8 (via phone)
+e59ff556b9ab3e36f8504b63fa5e1598  /usr/bin/gxfe
+#### low V
+13 carriers from 251 windows (950000..1950000 kHz, win 30000, step 4000) in 140.0 s
+11011.213 MHz (IF 1261213) 34280 kS/s pwr 5 x3  -> no lock
+11224.410 MHz (IF 1474410) 30000 kS/s pwr 7 x4  -> 173 ms snr 16.3  locked: DVB-S2 11224.861 MHz 30000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11264.570 MHz (IF 1514570) 30000 kS/s pwr 7 x4  -> 184 ms snr 14.1  locked: DVB-S2 11264.828 MHz 30000 kS/s 8PSK 3/4 pilots off rolloff 0.20
+11304.410 MHz (IF 1554410) 30000 kS/s pwr 7 x4  -> 183 ms snr 14.4  locked: DVB-S2 11304.828 MHz 30000 kS/s 8PSK 3/4 pilots off rolloff 0.20
+11344.460 MHz (IF 1594460) 29750 kS/s pwr 7 x4  -> 224 ms snr 13.7  locked: DVB-S 11344.656 MHz 29750 kS/s QPSK 5/6 pilots off rolloff 0.35
+11384.570 MHz (IF 1634570) 30000 kS/s pwr 7 x4  -> 182 ms snr 15.7  locked: DVB-S2 11384.825 MHz 30000 kS/s 8PSK 3/4 pilots off rolloff 0.20
+11424.250 MHz (IF 1674250) 30000 kS/s pwr 7 x4  -> 183 ms snr 15.7  locked: DVB-S2 11424.857 MHz 30000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11460.074 MHz (IF 1710074)  6800 kS/s pwr 7 x3  -> 244 ms snr 10.6  locked: DVB-S2 11460.108 MHz 6800 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11506.494 MHz (IF 1756494)  6250 kS/s pwr 7 x4  -> 243 ms snr 12.8  locked: DVB-S2 11506.505 MHz 6250 kS/s 8PSK 5/6 pilots on rolloff 0.20
+11515.446 MHz (IF 1765446)  8000 kS/s pwr 7 x3  -> 222 ms snr 12.4  locked: DVB-S2 11515.553 MHz 8000 kS/s 8PSK 5/6 pilots on rolloff 0.20
+11521.924 MHz (IF 1771924)  1800 kS/s pwr 7 x4  -> 866 ms snr 14.9  locked: DVB-S 11521.947 MHz 1800 kS/s QPSK 3/4 pilots off rolloff 0.35
+11540.881 MHz (IF 1790881)  4100 kS/s pwr 7 x4  -> 296 ms snr 9.0  locked: DVB-S2 11540.852 MHz 4100 kS/s 8PSK 5/6 pilots off rolloff 0.20
+11592.688 MHz (IF 1842688)  3333 kS/s pwr 5 x3  -> no lock
+11 of 13 locked, total 152.5 s
+#### low H
+12 carriers from 251 windows (950000..1950000 kHz, win 30000, step 4000) in 144.4 s
+10729.930 MHz (IF  979930) 30000 kS/s pwr 3 x1  -> no lock
+10929.290 MHz (IF 1179290) 30000 kS/s pwr 4 x1  -> no lock
+11011.930 MHz (IF 1261930) 30000 kS/s pwr 7 x4  -> 182 ms snr 11.5  locked: DVB-S2 11011.871 MHz 30000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11224.890 MHz (IF 1474890) 30000 kS/s pwr 5 x4  -> no lock
+11264.730 MHz (IF 1514730) 30000 kS/s pwr 7 x4  -> no lock
+11304.890 MHz (IF 1554890) 30000 kS/s pwr 7 x4  -> no lock
+11344.620 MHz (IF 1594620) 29750 kS/s pwr 5 x4  -> no lock
+11384.570 MHz (IF 1634570) 30000 kS/s pwr 7 x4  -> no lock
+11424.570 MHz (IF 1674570) 30000 kS/s pwr 5 x4  -> no lock
+11506.494 MHz (IF 1756494)  6250 kS/s pwr 4 x4  -> no lock
+11515.318 MHz (IF 1765318)  8000 kS/s pwr 4 x3  -> no lock
+11549.010 MHz (IF 1799010) 43270 kS/s pwr 5 x1  -> no lock
+1 of 12 locked, total 161.6 s
+#### high V
+24 carriers from 263 windows (1100000..2150000 kHz, win 30000, step 4000) in 122.0 s
+11727.800 MHz (IF 1127800) 27500 kS/s pwr 7 x4  -> 184 ms snr 15.1  locked: DVB-S2 11727.351 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11766.671 MHz (IF 1166671) 15000 kS/s pwr 7 x3  -> 193 ms snr 12.7  locked: DVB-S2 11766.884 MHz 15000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11794.154 MHz (IF 1194154) 30000 kS/s pwr 7 x5  -> 178 ms snr 14.6  locked: DVB-S2 11793.878 MHz 30000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11825.097 MHz (IF 1225097)  4444 kS/s pwr 7 x4  -> 294 ms snr 11.8  locked: DVB-S2 11825.137 MHz 4444 kS/s 8PSK 2/3 pilots on rolloff 0.35
+11833.089 MHz (IF 1233089)  7500 kS/s pwr 7 x4  -> 244 ms snr 12.3  locked: DVB-S2 11833.136 MHz 7500 kS/s 8PSK 2/3 pilots on rolloff 0.20
+11844.580 MHz (IF 1244580) 10835 kS/s pwr 7 x4  -> 212 ms snr 9.9  locked: DVB-S2 11844.592 MHz 10835 kS/s 8PSK 2/3 pilots on rolloff 0.20
+11861.290 MHz (IF 1261290) 16665 kS/s pwr 7 x4  -> 195 ms snr 11.6  locked: DVB-S2 11861.620 MHz 16665 kS/s 8PSK 2/3 pilots on rolloff 0.20
+11886.340 MHz (IF 1286340) 10835 kS/s pwr 7 x4  -> 215 ms snr 13.8  locked: DVB-S2 11886.372 MHz 10835 kS/s 8PSK 2/3 pilots on rolloff 0.20
+11900.670 MHz (IF 1300670) 12500 kS/s pwr 7 x4  -> 215 ms snr 14.1  locked: DVB-S2 11900.871 MHz 12500 kS/s 8PSK 2/3 pilots on rolloff 0.20
+11921.150 MHz (IF 1321150) 20000 kS/s pwr 7 x4  -> 194 ms snr 9.4  locked: DVB-S2 11921.386 MHz 20000 kS/s 8PSK 2/3 pilots on rolloff 0.25
+11957.400 MHz (IF 1357400) 27500 kS/s pwr 7 x4  -> 195 ms snr 12.4  locked: DVB-S 11957.470 MHz 27500 kS/s QPSK 5/6 pilots off rolloff 0.35
+11996.120 MHz (IF 1396120) 27500 kS/s pwr 7 x4  -> 185 ms snr 11.8  locked: DVB-S2 11995.886 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12034.840 MHz (IF 1434840) 27500 kS/s pwr 7 x4  -> 183 ms snr 13.2  locked: DVB-S2 12034.111 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12072.600 MHz (IF 1472600) 27500 kS/s pwr 7 x4  -> 183 ms snr 14.3  locked: DVB-S2 12072.593 MHz 27500 kS/s 8PSK 3/4 pilots off rolloff 0.20
+12111.640 MHz (IF 1511640) 27500 kS/s pwr 7 x4  -> 183 ms snr 14.5  locked: DVB-S2 12110.939 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12150.088 MHz (IF 1550088) 27500 kS/s pwr 7 x5  -> 193 ms snr 15.0  locked: DVB-S 12149.311 MHz 27500 kS/s QPSK 3/4 pilots off rolloff 0.35
+12187.480 MHz (IF 1587480) 27500 kS/s pwr 7 x4  -> 185 ms snr 12.7  locked: DVB-S2 12187.655 MHz 27500 kS/s 8PSK 5/6 pilots on rolloff 0.20
+12225.746 MHz (IF 1625746) 27500 kS/s pwr 7 x3  -> 183 ms snr 11.7  locked: DVB-S2 12226.031 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12264.440 MHz (IF 1664440) 27500 kS/s pwr 7 x4  -> 183 ms snr 12.4  locked: DVB-S2 12264.395 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12303.000 MHz (IF 1703000) 27500 kS/s pwr 7 x4  -> 183 ms snr 15.6  locked: DVB-S2 12302.711 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12344.250 MHz (IF 1744250) 30000 kS/s pwr 7 x4  -> 183 ms snr 11.1  locked: DVB-S2 12344.378 MHz 30000 kS/s 8PSK 2/3 pilots on rolloff 0.20
+12379.800 MHz (IF 1779800) 27500 kS/s pwr 7 x4  -> 214 ms snr 13.4  locked: DVB-S 12379.327 MHz 27500 kS/s QPSK 3/4 pilots off rolloff 0.35
+12422.173 MHz (IF 1822173) 27500 kS/s pwr 7 x3  -> 184 ms snr 6.7  locked: DVB-S2 12422.375 MHz 27500 kS/s 8PSK 2/3 pilots on rolloff 0.20
+12456.570 MHz (IF 1856570) 30000 kS/s pwr 7 x4  -> 183 ms snr 0.0  locked: DVB-S2 12457.375 MHz 30000 kS/s 8PSK 2/3 pilots on rolloff 0.20
+24 of 24 locked, total 140.3 s
+#### high H
+20 carriers from 263 windows (1100000..2150000 kHz, win 30000, step 4000) in 131.9 s
+11727.640 MHz (IF 1127640) 27500 kS/s pwr 7 x4  -> no lock
+11766.645 MHz (IF 1166645) 15000 kS/s pwr 4 x2  -> no lock
+11788.590 MHz (IF 1188590) 20000 kS/s pwr 7 x4  -> 185 ms snr 9.1  locked: DVB-S2 11788.870 MHz 20000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11825.097 MHz (IF 1225097)  4444 kS/s pwr 4 x4  -> no lock
+11852.460 MHz (IF 1252460) 25000 kS/s pwr 7 x4  -> 182 ms snr 10.2  locked: DVB-S2 11852.868 MHz 25000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11879.870 MHz (IF 1279870) 20000 kS/s pwr 7 x4  -> 193 ms snr 9.3  locked: DVB-S2 11879.867 MHz 20000 kS/s 8PSK 3/4 pilots on rolloff 0.20
+11900.510 MHz (IF 1300510) 12500 kS/s pwr 7 x3  -> no lock
+11976.760 MHz (IF 1376760) 27500 kS/s pwr 7 x4  -> 182 ms snr 13.3  locked: DVB-S 11976.697 MHz 27500 kS/s QPSK 5/6 pilots off rolloff 0.35
+12015.320 MHz (IF 1415320) 27500 kS/s pwr 7 x4  -> 183 ms snr 15.3  locked: DVB-S2 12014.995 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12091.960 MHz (IF 1491960) 27500 kS/s pwr 7 x4  -> 183 ms snr 12.9  locked: DVB-S 12091.820 MHz 27500 kS/s QPSK 5/6 pilots off rolloff 0.35
+12149.240 MHz (IF 1549240) 27500 kS/s pwr 5 x4  -> no lock
+12207.320 MHz (IF 1607320) 27500 kS/s pwr 7 x4  -> 182 ms snr 15.4  locked: DVB-S2 12206.851 MHz 27500 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12245.240 MHz (IF 1645240) 27500 kS/s pwr 7 x4  -> 183 ms snr 15.4  locked: DVB-S2 12245.244 MHz 27500 kS/s 8PSK 5/6 pilots on rolloff 0.20
+12303.320 MHz (IF 1703320) 27500 kS/s pwr 7 x4  -> no lock
+12378.810 MHz (IF 1778810) 30000 kS/s pwr 7 x4  -> 213 ms snr 12.0  locked: DVB-S 12378.452 MHz 30000 kS/s QPSK 3/4 pilots off rolloff 0.35
+12421.770 MHz (IF 1821770) 30000 kS/s pwr 7 x3  -> 195 ms snr 20.1  locked: DVB-S 12422.242 MHz 30000 kS/s QPSK 3/4 pilots off rolloff 0.35
+12457.746 MHz (IF 1857746) 27500 kS/s pwr 7 x3  -> no lock
+12574.301 MHz (IF 1974301)  2480 kS/s pwr 7 x4  -> 389 ms snr 9.0  locked: DVB-S2 12574.341 MHz 2480 kS/s 8PSK 3/4 pilots on rolloff 0.20
+12684.920 MHz (IF 2084920) 27500 kS/s pwr 7 x6  -> 183 ms snr 14.4  locked: DVB-S2 12684.849 MHz 27500 kS/s 8PSK 2/3 pilots on rolloff 0.20
+12727.480 MHz (IF 2127480) 34280 kS/s pwr 4 x1  -> no lock
+12 of 20 locked, total 152.4 s
+
+
+[exited with code 0]

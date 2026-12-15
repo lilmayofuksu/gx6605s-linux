@@ -1,0 +1,21 @@
+# build outputs and binaries
+*.o
+*.img
+*.dtb
+dvb/gxfe
+dvb/gxts
+dvb/gxmon
+dvb/spin
+dmx/gxdmx
+gxi2cscan
+# local helpers (machine-specific: addresses, passwords)
+*.ps1
+# host tools: generated data, captures and caches
+__pycache__/
+host/*.json
+host/*.m3u8
+host/*.m3u8.bak*
+host/*.xml
+host/*.ts
+host/*.log
+host/logs/

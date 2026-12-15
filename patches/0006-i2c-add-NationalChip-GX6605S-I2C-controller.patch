@@ -1,0 +1,217 @@
+--- a/drivers/i2c/busses/Kconfig
++++ b/drivers/i2c/busses/Kconfig
+@@ -675,6 +675,14 @@
+ 	  Exynos5433, Exynos7, Exynos850 and ExynosAutoV9.
+ 	  Choose Y here only if you build for such Samsung SoC.
+ 
++config I2C_GX6605S
++	tristate "NationalChip GX6605S I2C controller"
++	depends on CSKY || COMPILE_TEST
++	help
++	  The simple byte-at-a-time I2C master of the NationalChip GX6605S
++	  (gx3201 family) set-top-box SoC, which connects e.g. the satellite
++	  tuner.
++
+ config I2C_GPIO
+ 	tristate "GPIO-based bitbanging I2C"
+ 	depends on GPIOLIB || COMPILE_TEST
+--- a/drivers/i2c/busses/Makefile
++++ b/drivers/i2c/busses/Makefile
+@@ -66,6 +66,7 @@
+ obj-$(CONFIG_I2C_EG20T)		+= i2c-eg20t.o
+ obj-$(CONFIG_I2C_EMEV2)		+= i2c-emev2.o
+ obj-$(CONFIG_I2C_EXYNOS5)	+= i2c-exynos5.o
++obj-$(CONFIG_I2C_GX6605S)	+= i2c-gx6605s.o
+ obj-$(CONFIG_I2C_GPIO)		+= i2c-gpio.o
+ obj-$(CONFIG_I2C_HIGHLANDER)	+= i2c-highlander.o
+ obj-$(CONFIG_I2C_HISI)		+= i2c-hisi.o
+--- a/drivers/i2c/busses/i2c-gx6605s.c
++++ b/drivers/i2c/busses/i2c-gx6605s.c
+@@ -0,0 +1,187 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * NationalChip GX6605S (gx3201 family) I2C controller.
++ *
++ * A small byte-at-a-time master with three registers. Register layout and
++ * sequencing follow the vendor eCos driver (gx3110_i2c.c):
++ *   I2CON  0x0  control/status
++ *   I2DATA 0x4  data byte (address byte on START)
++ *   I2DIV  0x8  clock divider, (pclk / bus / 4 - 1) in both 16-bit halves
++ * Each step writes I2DATA (if sending), writes I2CON, then polls I2CON.SI.
++ * The vendor driver never issues a repeated start; a combined write-then-read
++ * is sent as STOP + START, which is what this driver does too.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++#define GX_I2CON		0x0
++#define GX_I2DATA		0x4
++#define GX_I2DIV		0x8
++
++#define CON_W_ACK		BIT(1)	/* status: set = no ACK received */
++#define CON_R_ACK		BIT(2)	/* read: send NACK after this byte */
++#define CON_SI			BIT(3)	/* status: operation finished */
++#define CON_STO			BIT(4)
++#define CON_STA			BIT(5)
++#define CON_EN			BIT(6)
++
++#define GX_I2C_DEFAULT_PCLK	27000000
++#define GX_I2C_TIMEOUT_US	20000
++
++struct gx6605s_i2c {
++	struct i2c_adapter adap;
++	struct device *dev;
++	void __iomem *base;
++	u32 div;
++};
++
++static int gx6605s_i2c_op(struct gx6605s_i2c *i2c, u32 con, u32 *status)
++{
++	u32 st;
++	int ret;
++
++	writel(con, i2c->base + GX_I2CON);
++	ret = readl_poll_timeout(i2c->base + GX_I2CON, st, st & CON_SI,
++				 5, GX_I2C_TIMEOUT_US);
++	if (status)
++		*status = st;
++	return ret;
++}
++
++static void gx6605s_i2c_stop(struct gx6605s_i2c *i2c)
++{
++	gx6605s_i2c_op(i2c, CON_EN | CON_STO, NULL);
++	writel(0, i2c->base + GX_I2CON);
++}
++
++/* send one byte (the address byte if @start); 0, -ENXIO on NACK, -ETIMEDOUT */
++static int gx6605s_i2c_send(struct gx6605s_i2c *i2c, u8 byte, bool start)
++{
++	u32 st;
++	int ret;
++
++	writel(byte, i2c->base + GX_I2DATA);
++	ret = gx6605s_i2c_op(i2c, CON_EN | (start ? CON_STA : 0), &st);
++	if (ret)
++		return ret;
++	return (st & CON_W_ACK) ? -ENXIO : 0;
++}
++
++static int gx6605s_i2c_msg(struct gx6605s_i2c *i2c, struct i2c_msg *msg)
++{
++	bool rd = msg->flags & I2C_M_RD;
++	int i, ret;
++
++	ret = gx6605s_i2c_send(i2c, i2c_8bit_addr_from_msg(msg), true);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < msg->len; i++) {
++		if (rd) {
++			bool last = i == msg->len - 1;
++
++			ret = gx6605s_i2c_op(i2c, CON_EN | (last ? CON_R_ACK : 0), NULL);
++			if (ret)
++				return ret;
++			msg->buf[i] = readl(i2c->base + GX_I2DATA) & 0xff;
++		} else {
++			ret = gx6605s_i2c_send(i2c, msg->buf[i], false);
++			if (ret)
++				return ret;
++		}
++	}
++	return 0;
++}
++
++static int gx6605s_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
++{
++	struct gx6605s_i2c *i2c = i2c_get_adapdata(adap);
++	int i, ret = 0;
++
++	writel(i2c->div, i2c->base + GX_I2DIV);
++	for (i = 0; i < num; i++) {
++		ret = gx6605s_i2c_msg(i2c, &msgs[i]);
++		gx6605s_i2c_stop(i2c);	/* no repeated start: STOP between messages */
++		if (ret)
++			break;
++	}
++	if (ret == -ETIMEDOUT)
++		dev_dbg(i2c->dev, "timeout at msg %d (addr 0x%02x)\n", i, msgs[i].addr);
++	return ret ? ret : num;
++}
++
++static u32 gx6605s_i2c_func(struct i2c_adapter *adap)
++{
++	return I2C_FUNC_I2C | (I2C_FUNC_SMBUS_EMUL & ~I2C_FUNC_SMBUS_QUICK);
++}
++
++static const struct i2c_algorithm gx6605s_i2c_algo = {
++	.master_xfer	= gx6605s_i2c_xfer,
++	.functionality	= gx6605s_i2c_func,
++};
++
++static int gx6605s_i2c_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct gx6605s_i2c *i2c;
++	struct clk *clk;
++	u32 bus_freq = I2C_MAX_STANDARD_MODE_FREQ;
++	unsigned long pclk = GX_I2C_DEFAULT_PCLK;
++	u32 d;
++
++	i2c = devm_kzalloc(dev, sizeof(*i2c), GFP_KERNEL);
++	if (!i2c)
++		return -ENOMEM;
++	i2c->dev = dev;
++	i2c->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(i2c->base))
++		return PTR_ERR(i2c->base);
++
++	clk = devm_clk_get_optional_enabled(dev, NULL);
++	if (IS_ERR(clk))
++		return PTR_ERR(clk);
++	if (clk)
++		pclk = clk_get_rate(clk);
++	of_property_read_u32(dev->of_node, "clock-frequency", &bus_freq);
++	d = pclk / bus_freq / 4;
++	d = d ? d - 1 : 0;
++	i2c->div = (d << 16) | d;
++	writel(0, i2c->base + GX_I2CON);
++	writel(i2c->div, i2c->base + GX_I2DIV);
++
++	i2c->adap.owner = THIS_MODULE;
++	i2c->adap.algo = &gx6605s_i2c_algo;
++	i2c->adap.dev.parent = dev;
++	i2c->adap.dev.of_node = dev->of_node;
++	i2c->adap.retries = 1;
++	strscpy(i2c->adap.name, dev_name(dev), sizeof(i2c->adap.name));
++	i2c_set_adapdata(&i2c->adap, i2c);
++	platform_set_drvdata(pdev, i2c);
++
++	dev_info(dev, "%u Hz bus, divider 0x%08x\n", bus_freq, i2c->div);
++	return devm_i2c_add_adapter(dev, &i2c->adap);
++}
++
++static const struct of_device_id gx6605s_i2c_of_match[] = {
++	{ .compatible = "nationalchip,gx6605s-i2c" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, gx6605s_i2c_of_match);
++
++static struct platform_driver gx6605s_i2c_driver = {
++	.probe = gx6605s_i2c_probe,
++	.driver = {
++		.name = "gx6605s-i2c",
++		.of_match_table = gx6605s_i2c_of_match,
++	},
++};
++module_platform_driver(gx6605s_i2c_driver);
++
++MODULE_DESCRIPTION("NationalChip GX6605S I2C controller");
++MODULE_LICENSE("GPL");

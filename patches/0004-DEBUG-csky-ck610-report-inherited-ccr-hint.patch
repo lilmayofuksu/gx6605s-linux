@@ -1,0 +1,39 @@
+--- a/arch/csky/kernel/setup.c
++++ b/arch/csky/kernel/setup.c
+@@ -12,6 +12,10 @@
+ #include <asm/mmu_context.h>
+ #include <asm/pgalloc.h>
+ 
++#ifdef CONFIG_CPU_CK610
++static unsigned long ck610_boot_ccr, ck610_boot_hint;
++#endif
++
+ static void __init csky_memblock_init(void)
+ {
+ 	unsigned long lowmem_size = PFN_DOWN(LOWMEM_LIMIT - PHYS_OFFSET_OFFSET);
+@@ -71,6 +75,10 @@
+ 		(unsigned long) memblock_phys_mem_size()/1024/1024);
+ 
+ 	setup_initial_init_mm(_start, _etext, _edata, _end);
++#ifdef CONFIG_CPU_CK610
++	pr_info("CK610: boot loader left CCR 0x%08lx hint 0x%08lx; now CCR 0x%08x hint 0x%08x\n",
++		ck610_boot_ccr, ck610_boot_hint, mfcr("cr18"), mfcr("cr30"));
++#endif
+ 
+ 	parse_early_param();
+ 
+@@ -111,6 +119,14 @@
+ 	/* Clean up bss section */
+ 	memset(__bss_start, 0, __bss_stop - __bss_start);
+ 
++#ifdef CONFIG_CPU_CK610
++	/* Record the cache configuration (CCR cr18, hint cr30) the boot loader
++	 * handed over; setup_arch() reports it. The GX6605S needs CCR 0x7d /
++	 * hint 0x1c (vendor values), which our loader now sets before the jump. */
++	ck610_boot_ccr = mfcr("cr18");
++	ck610_boot_hint = mfcr("cr30");
++#endif
++
+ 	va_pa_offset = read_mmu_msa() & ~(SSEG_SIZE - 1);
+ 
+ 	pre_trap_init();

@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * NationalChip GX6605S (C-SKY CK610, ABIv1) set-top box: Redline G50.
+ *
+ * Built from the vendor 4.9 kernel's gx6605s.dtb, with the compatibles that
+ * mainline drivers match:
+ *   interrupt controller  "csky,gx6605s-intc"   drivers/irqchip/irq-csky-apb-intc.c
+ *   timer                 "csky,gx6605s-timer"  drivers/clocksource/timer-gx6605s.c
+ *   UART                  "ns16550a"            8250_of
+ *   USB                   "generic-ehci"/"generic-ohci"
+ *   GPIO                  "wd,mbl-gpio"         gpio-mmio
+ *
+ * Timer clock: the vendor driver programs TIMER_DIV = 26 for a 1 MHz count
+ * (measured 2.12M ticks in ~2.1 s), so its input is 27 MHz. The mainline
+ * driver sets TIMER_DIV = 0 and takes the rate from "clocks".
+ * UART clock 29.4912 MHz is the vendor value (divisor 16 at 115200).
+ */
+/dts-v1/;
+
+/ {
+	model = "NationalChip GX6605S (Redline G50)";
+	compatible = "nationalchip,gx6605s";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&intc>;
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		stdout-path = "serial0:115200n8";
+		/* kernel messages on HDMI (tty0) and serial; /dev/console = ttyS0 */
+		bootargs = "console=tty0 console=ttyS0,115200 earlycon root=/dev/sda3 rootfstype=ext4 rw rootwait";
+
+		/*
+		 * HDMI console: the loader's bootusb sets up this 1920x1080 RGB565
+		 * framebuffer on the VPU OSD layer (handoff_osd_console), already
+		 * black, with the anti-flicker filter off; the video output itself
+		 * (1080p60 DVI) runs from boot. Mainline's simplefb drives it.
+		 */
+		framebuffer@13a00000 {
+			compatible = "simple-framebuffer";
+			reg = <0x13a00000 0x003f4800>;
+			width = <1920>;
+			height = <1080>;
+			stride = <3840>;
+			format = "r5g6b5";
+		};
+	};
+
+	memory@10000000 {
+		device_type = "memory";
+		reg = <0x10000000 0x04000000>;		/* 64 MB */
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* OSD framebuffer (0x3f4800) + its region head at 0x13df5000 */
+		osd-framebuffer@13a00000 {
+			reg = <0x13a00000 0x00400000>;
+			no-map;
+		};
+
+		/*
+		 * The loader's video init (gx_vpu.c, SVPU_FB_BASE 0x93ED0000) leaves
+		 * the SVPU capture engine running: it DMA-writes the scaled SD frame
+		 * (720x576 Y at +0, chroma at +0x65400) here every field. Keep the
+		 * kernel off it. (The memory corruption seen during bring-up was the
+		 * CK610 cache configuration, not this, but the DMA is real.)
+		 */
+		svpu-capture@13ed0000 {
+			reg = <0x13ed0000 0x00130000>;
+			no-map;
+		};
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "csky,ck610";
+			reg = <0>;
+		};
+	};
+
+	osc27m: clock-27000000 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <27000000>;
+		clock-output-names = "osc27m";
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		intc: interrupt-controller@500000 {
+			compatible = "csky,gx6605s-intc";
+			reg = <0x00500000 0x400>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+
+		timer@20a000 {
+			compatible = "csky,gx6605s-timer";
+			reg = <0x0020a000 0x400>;
+			clocks = <&osc27m>;
+			interrupts = <10>;
+		};
+
+		/* watchdog: the SoC's reset path (reboot) as well */
+		watchdog@20b000 {
+			compatible = "nationalchip,gx6605s-wdt";
+			reg = <0x0020b000 0x400>;
+			clocks = <&osc27m>;
+		};
+
+		/* NationalChip I2C (vendor bus 3); one unidentified device at 0x72 */
+		i2c0: i2c@203000 {
+			compatible = "nationalchip,gx6605s-i2c";
+			reg = <0x00203000 0x1000>;
+			clocks = <&osc27m>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		/* NationalChip I2C (vendor bus 1): AV2018 satellite tuner at 0x63 */
+		i2c1: i2c@205000 {
+			compatible = "nationalchip,gx6605s-i2c";
+			reg = <0x00205000 0x1000>;
+			clocks = <&osc27m>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		/*
+		 * Satellite front end: the SoC's internal GX1133-class DVB-S/S2
+		 * demodulator (MMIO window) + the AV2018 tuner on i2c1. "clkcfg"
+		 * covers the demod clock dividers/strobes (0x30A170/0x30A178)
+		 * and the ADC enable (0x30A200) in the SoC config block.
+		 */
+		dvb@4e00000 {
+			compatible = "nationalchip,gx6605s-dvb";
+			reg = <0x04e00000 0x40000>, <0x0030a170 0x100>, <0x04001b00 0x2d00>;
+			reg-names = "demod", "clkcfg", "demux";
+			interrupts = <33>;		/* demux (TS-write ring PUSI) */
+			nationalchip,tuner-i2c = <&i2c1>;
+			nationalchip,tuner-addr = <0x63>;
+			/*
+			 * LNB supply enable, active high (measured at the F connector:
+			 * high = 13.97 V / 19 V, low = 0 V). The vendor dtb listed this
+			 * line as "led10" with a heartbeat trigger, which pulsed the
+			 * LNB supply off twice every 1.2 s.
+			 */
+			lnb-power-gpios = <&gpio 10 0>;
+			/*
+			 * The demodulator sees the spectrum inverted relative to the
+			 * vendor default: without this the 3 MHz centre shift used for
+			 * 2-5 MS/s points the carrier search the wrong way (11825 V
+			 * 4.444 MS/s locked the 11833 V 7.5 MS/s neighbour instead).
+			 */
+			nationalchip,iq-swap;
+		};
+
+		gpio: gpio@305000 {
+			compatible = "wd,mbl-gpio";
+			reg-names = "dirout", "dat", "set", "clr";
+			reg = <0x00305000 0x4>, <0x00305004 0x4>,
+			      <0x00305008 0x4>, <0x0030500c 0x4>;
+			#gpio-cells = <2>;
+			gpio-controller;
+		};
+
+		uart0: serial@403000 {
+			compatible = "ns16550a";
+			reg = <0x00403000 0x400>;
+			interrupts = <15>;
+			clock-frequency = <29491200>;
+			reg-shift = <2>;
+			reg-io-width = <1>;
+		};
+
+		usb@900000 {
+			compatible = "generic-ehci";
+			reg = <0x00900000 0x400>;
+			interrupts = <59>;
+		};
+
+		usb@a00000 {
+			compatible = "generic-ohci";
+			reg = <0x00a00000 0x400>;
+			interrupts = <58>;
+		};
+
+		usb@b00000 {
+			compatible = "generic-ohci";
+			reg = <0x00b00000 0x400>;
+			interrupts = <57>;
+		};
+	};
+
+	/* front-panel keys; GPIO flag 1 = GPIO_ACTIVE_LOW */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+		autorepeat;
+
+		key-left {
+			label = "button8";
+			linux,code = <105>;		/* KEY_LEFT */
+			gpios = <&gpio 8 1>;
+		};
+
+		key-right {
+			label = "button6";
+			linux,code = <106>;		/* KEY_RIGHT */
+			gpios = <&gpio 6 1>;
+		};
+
+		key-up {
+			label = "button5";
+			linux,code = <103>;		/* KEY_UP */
+			gpios = <&gpio 5 1>;
+		};
+
+		key-down {
+			label = "button9";
+			linux,code = <108>;		/* KEY_DOWN */
+			gpios = <&gpio 9 1>;
+		};
+
+		key-enter {
+			label = "button7";
+			linux,code = <28>;		/* KEY_ENTER */
+			gpios = <&gpio 7 1>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* GPIO 10 ("led10" in the vendor dtb) is the LNB power enable: see dvb@4e00000 */
+
+		led-11 {
+			label = "led11";
+			gpios = <&gpio 11 1>;
+			linux,default-trigger = "timer";
+		};
+
+		led-12 {
+			label = "led12";
+			gpios = <&gpio 12 1>;
+			linux,default-trigger = "default-on";
+		};
+
+		led-13 {
+			label = "led13";
+			gpios = <&gpio 13 1>;
+			linux,default-trigger = "default-on";
+		};
+	};
+};

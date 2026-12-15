@@ -1,0 +1,18 @@
+#!/bin/busybox sh
+# initramfs /init for the GX6605S mainline kernel: static BusyBox (uClibc-ng,
+# abiv1). Sets up the basics, then hands over to BusyBox init (/etc/inittab):
+# a shell on the serial console and an "activate" console on HDMI (tty1).
+/bin/busybox mkdir -p /proc /sys /dev /tmp /mnt /root /sbin /usr/bin /usr/sbin /etc
+/bin/busybox --install -s
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+hostname gx6605s
+cat > /etc/inittab <<'EOF'
+::sysinit:/bin/echo "*** $(uname -sr) on GX6605S - busybox initramfs (stick rootfs: mount /dev/sda2 /mnt) ***"
+ttyS0::respawn:-/bin/sh
+tty1::askfirst:-/bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
+EOF
+exec /bin/busybox init

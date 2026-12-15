@@ -1,0 +1,13 @@
+#!/bin/sh
+# lo + DHCP on every network interface, including ones plugged in later
+# (netwatch polls /sys/class/net every 5 s).
+case "$1" in
+start)
+	ip link set lo up
+	start-stop-daemon -S -b -m -p /run/netwatch.pid -x /usr/sbin/netwatch
+	;;
+stop)
+	start-stop-daemon -K -p /run/netwatch.pid 2>/dev/null
+	for p in /run/udhcpc.*.pid; do [ -f "$p" ] && kill $(cat "$p") 2>/dev/null; done
+	;;
+esac

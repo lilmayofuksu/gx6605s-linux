@@ -1,0 +1,23 @@
+--- a/arch/csky/kernel/setup.c
++++ b/arch/csky/kernel/setup.c
+@@ -24,6 +24,10 @@
+ 	early_init_fdt_reserve_self();
+ 	early_init_fdt_scan_reserved_mem();
+ 
++	/* DEBUG: find RAM that changes behind the kernel's back (e.g. DMA the
++	 * boot loader left running). Needs memtest=N on the command line. */
++	early_memtest(memblock_start_of_DRAM(), memblock_end_of_DRAM());
++
+ 	memblock_dump_all();
+ 
+ 	min_low_pfn = PFN_UP(memblock_start_of_DRAM());
+--- a/arch/csky/Kconfig
++++ b/arch/csky/Kconfig
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ config CSKY
+ 	def_bool y
++	select ARCH_USE_MEMTEST
+ 	select ARCH_32BIT_OFF_T
+ 	select ARCH_HAS_CPU_CACHE_ALIASING
+ 	select ARCH_HAS_DMA_PREP_COHERENT

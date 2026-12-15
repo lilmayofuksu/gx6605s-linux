@@ -1,0 +1,1049 @@
+From f07b97a8d3f62db3219ba8c849a12e8387aeb233 Mon Sep 17 00:00:00 2001
+From: gcc6-port <gcc6@localhost>
+Date: Tue, 15 Dec 2026 10:54:55 +0300
+Subject: [PATCH 1/3] gcc6: build with GCC 6.3 for C-SKY abiv1 (compat layer,
+ toolchain file)
+
+The newest compiler for C-SKY abiv1 (CK610, e.g. NationalChip GX6605S) is
+C-SKY's GCC 6.3. contrib/gcc6/include stands in for the C++17/20/23
+headers libstdc++ 6 lacks (string_view, optional, span, ranges subset,
+charconv, concepts), contrib/gcc6/compat.h (force-included) adds the
+missing traits/utilities, contrib/gcc6/csky-abiv1.cmake builds it as
+-std=gnu++1z, and CMakeLists.txt lets a toolchain file preset the standard.
+contrib/gcc6/backport.sh holds the mechanical source rewrites.
+---
+ CMakeLists.txt                   |   5 +-
+ contrib/gcc6/backport.sh         |  26 +++
+ contrib/gcc6/compat.h            |  76 ++++++++
+ contrib/gcc6/csky-abiv1.cmake    |  31 ++++
+ contrib/gcc6/include/charconv    |  86 +++++++++
+ contrib/gcc6/include/concepts    |   8 +
+ contrib/gcc6/include/optional    | 211 +++++++++++++++++++++
+ contrib/gcc6/include/ranges      | 136 ++++++++++++++
+ contrib/gcc6/include/span        |  57 ++++++
+ contrib/gcc6/include/string_view | 310 +++++++++++++++++++++++++++++++
+ 10 files changed, 945 insertions(+), 1 deletion(-)
+ create mode 100755 contrib/gcc6/backport.sh
+ create mode 100644 contrib/gcc6/compat.h
+ create mode 100644 contrib/gcc6/csky-abiv1.cmake
+ create mode 100644 contrib/gcc6/include/charconv
+ create mode 100644 contrib/gcc6/include/concepts
+ create mode 100644 contrib/gcc6/include/optional
+ create mode 100644 contrib/gcc6/include/ranges
+ create mode 100644 contrib/gcc6/include/span
+ create mode 100644 contrib/gcc6/include/string_view
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7d20805..c0ba200 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -137,7 +137,10 @@ if(DDCI AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+     set(DDCI OFF)
+ endif()
+ 
+-set(CMAKE_CXX_STANDARD 23)
++# gcc6: a toolchain file may preset an older standard (contrib/gcc6)
++if(NOT DEFINED CMAKE_CXX_STANDARD)
++    set(CMAKE_CXX_STANDARD 23)
++endif()
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ 
+ # Some 32-bit targets need libatomic for 64-bit std::atomic operations.
+diff --git a/contrib/gcc6/backport.sh b/contrib/gcc6/backport.sh
+new file mode 100755
+index 0000000..1cc1f8c
+--- /dev/null
++++ b/contrib/gcc6/backport.sh
+@@ -0,0 +1,26 @@
++#!/bin/sh
++# Mechanical source rewrites for building minisatip with GCC 6 (C-SKY
++# abiv1's newest compiler). Each rewrite keeps the meaning and still builds
++# with a modern compiler. Idempotent: rerun it after merging a new upstream
++# instead of rebasing this commit's diff. Hand-made changes live in their
++# own commits; this script only covers patterns that are safe to apply
++# blindly.
++#
++#   1. __VA_OPT__(, ) __VA_ARGS__ (C++20, GCC 8)  ->  , ##__VA_ARGS__ (GNU)
++#   2. std::atomic<T> x = v;  ->  std::atomic<T> x{v};
++#      (copy-initialising an atomic needs C++17's guaranteed copy elision)
++#   3. inline constexpr  ->  constexpr
++#      (C++17 inline variables; namespace-scope constexpr objects have
++#      internal linkage, and constexpr functions are implicitly inline)
++#   4. std::optional(x)  ->  std::make_optional(x)
++#      (class template argument deduction is C++17, GCC 7)
++set -e
++cd "$(dirname "$0")/../.."
++files=$(find src -name '*.cpp' -o -name '*.h')
++perl -0pi -e '
++    s/\s*__VA_OPT__\(,\s*\)\s*__VA_ARGS__/, ##__VA_ARGS__/g;
++    s/(std::atomic<[^;=(){}]*>\s+\w+)\s*=\s*([^;{}]+?);/$1\{$2\};/g;
++    s/\binline\s+constexpr\b/constexpr/g;
++    s/\bstd::optional\(/std::make_optional(/g;
++' $files
++echo "backport.sh: rewrote $(git diff --stat -- src | tail -1)"
+diff --git a/contrib/gcc6/compat.h b/contrib/gcc6/compat.h
+new file mode 100644
+index 0000000..ea64a2e
+--- /dev/null
++++ b/contrib/gcc6/compat.h
+@@ -0,0 +1,76 @@
++// GCC 6 compatibility layer for building minisatip with an old toolchain
++// (C-SKY abiv1: the newest compiler for it is GCC 6.3). Force-included
++// before every source with -include, together with the headers in
++// contrib/gcc6/include, which stand in for the C++17/20/23 standard
++// headers GCC 6's libstdc++ lacks. Only what minisatip uses is provided.
++// Inert on any compiler newer than GCC 6.
++#ifndef MINISATIP_GCC6_COMPAT_H
++#define MINISATIP_GCC6_COMPAT_H
++
++#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 7
++
++#include <cstddef>
++#include <type_traits>
++#include <utility>
++
++namespace std {
++
++// C++17 variable templates for type traits (libstdc++ 7)
++template <class T> constexpr bool is_void_v = is_void<T>::value;
++template <class T> constexpr bool is_pointer_v = is_pointer<T>::value;
++template <class T> constexpr bool is_array_v = is_array<T>::value;
++template <class T> constexpr bool is_enum_v = is_enum<T>::value;
++template <class T> constexpr bool is_class_v = is_class<T>::value;
++template <class T> constexpr bool is_integral_v = is_integral<T>::value;
++template <class T> constexpr bool is_floating_point_v = is_floating_point<T>::value;
++template <class T> constexpr bool is_arithmetic_v = is_arithmetic<T>::value;
++template <class T> constexpr bool is_signed_v = is_signed<T>::value;
++template <class T> constexpr bool is_unsigned_v = is_unsigned<T>::value;
++template <class T> constexpr bool is_const_v = is_const<T>::value;
++template <class T> constexpr bool is_reference_v = is_reference<T>::value;
++template <class T> constexpr bool is_trivial_v = is_trivial<T>::value;
++template <class T> constexpr bool is_trivially_copyable_v = is_trivially_copyable<T>::value;
++template <class T> constexpr bool is_standard_layout_v = is_standard_layout<T>::value;
++template <class T> constexpr bool is_default_constructible_v = is_default_constructible<T>::value;
++template <class T, class U> constexpr bool is_same_v = is_same<T, U>::value;
++template <class B, class D> constexpr bool is_base_of_v = is_base_of<B, D>::value;
++template <class F, class T> constexpr bool is_convertible_v = is_convertible<F, T>::value;
++template <class T, class... A> constexpr bool is_constructible_v = is_constructible<T, A...>::value;
++template <class T> constexpr size_t extent_v = extent<T>::value;
++
++// C++20
++template <class T> struct remove_cvref { using type = remove_cv_t<remove_reference_t<T>>; };
++template <class T> using remove_cvref_t = typename remove_cvref<T>::type;
++template <class T> struct type_identity { using type = T; };
++template <class T> using type_identity_t = typename type_identity<T>::type;
++
++// C++17 utilities missing from libstdc++ 6
++template <class T> constexpr add_const_t<T> &as_const(T &t) noexcept { return t; }
++template <class T> void as_const(const T &&) = delete;
++
++template <class T>
++constexpr const T &clamp(const T &v, const T &lo, const T &hi) {
++    return v < lo ? lo : hi < v ? hi : v;
++}
++
++// C++20 signed size
++template <class C>
++constexpr auto ssize(const C &c)
++    -> common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>> {
++    return static_cast<common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>>>(c.size());
++}
++template <class T, ptrdiff_t N> constexpr ptrdiff_t ssize(const T (&)[N]) noexcept { return N; }
++
++#ifndef __cpp_lib_byte
++enum class byte : unsigned char {};
++#endif
++
++struct in_place_t {
++    explicit in_place_t() = default;
++};
++constexpr in_place_t in_place{};
++
++} // namespace std
++
++#endif // GCC < 7
++#endif // MINISATIP_GCC6_COMPAT_H
+diff --git a/contrib/gcc6/csky-abiv1.cmake b/contrib/gcc6/csky-abiv1.cmake
+new file mode 100644
+index 0000000..a5aa6d9
+--- /dev/null
++++ b/contrib/gcc6/csky-abiv1.cmake
+@@ -0,0 +1,31 @@
++# CMake toolchain file: minisatip for C-SKY abiv1 (CK610, e.g. NationalChip
++# GX6605S) with the C-SKY uClibc-ng toolchain, GCC 6.3 - the newest compiler
++# for this ISA. Builds as C++17 (-std=gnu++1z) with the GCC 6 compatibility
++# layer in this directory:
++#
++#   cmake -B build-csky -DCMAKE_TOOLCHAIN_FILE=contrib/gcc6/csky-abiv1.cmake \
++#         -DSTATIC=ON
++#   cmake --build build-csky -j
++#
++# CSKY_TOOLCHAIN overrides the toolchain location (default ~/gxtools_ck610).
++set(CMAKE_SYSTEM_NAME Linux)
++set(CMAKE_SYSTEM_PROCESSOR csky)
++
++if(NOT CSKY_TOOLCHAIN)
++    set(CSKY_TOOLCHAIN "$ENV{HOME}/gxtools_ck610")
++endif()
++set(CMAKE_C_COMPILER ${CSKY_TOOLCHAIN}/bin/csky-linux-gcc)
++set(CMAKE_CXX_COMPILER ${CSKY_TOOLCHAIN}/bin/csky-linux-g++)
++
++# Look for libraries/headers only in the toolchain's sysroot, so host
++# libcrypto/libdvbcsa do not switch optional features on.
++set(CMAKE_FIND_ROOT_PATH ${CSKY_TOOLCHAIN}/csky-linux-uclibc/libc)
++set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
++set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
++set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
++set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
++
++# GCC 6 knows C++17 only as c++1z; CMakeLists.txt keeps a preset standard
++set(CMAKE_CXX_STANDARD 17 CACHE STRING "")
++set(CMAKE_CXX_FLAGS_INIT
++    "-isystem ${CMAKE_CURRENT_LIST_DIR}/include -include ${CMAKE_CURRENT_LIST_DIR}/compat.h -Wno-attributes")
+diff --git a/contrib/gcc6/include/charconv b/contrib/gcc6/include/charconv
+new file mode 100644
+index 0000000..f83046f
+--- /dev/null
++++ b/contrib/gcc6/include/charconv
+@@ -0,0 +1,86 @@
++// -*- C++ -*- GCC 6 stand-in for <charconv> (see contrib/gcc6/compat.h).
++// Integer from_chars/to_chars only (what minisatip uses).
++#ifndef MINISATIP_GCC6_CHARCONV
++#define MINISATIP_GCC6_CHARCONV
++
++#include "../compat.h"
++#include <limits>
++#include <system_error>
++#include <type_traits>
++
++namespace std {
++
++struct from_chars_result {
++    const char *ptr;
++    errc ec;
++};
++struct to_chars_result {
++    char *ptr;
++    errc ec;
++};
++
++template <class T, class = enable_if_t<is_integral<T>::value>>
++from_chars_result from_chars(const char *first, const char *last, T &value, int base = 10) {
++    using U = make_unsigned_t<T>;
++    const char *p = first;
++    bool neg = false;
++    if (is_signed<T>::value && p < last && *p == '-') {
++        neg = true;
++        ++p;
++    }
++    const U lim = neg ? U(U(numeric_limits<T>::max()) + 1) : U(numeric_limits<T>::max());
++    U acc = 0;
++    bool overflow = false;
++    const char *digits = p;
++    for (; p < last; ++p) {
++        int d;
++        char c = *p;
++        if (c >= '0' && c <= '9')
++            d = c - '0';
++        else if (c >= 'a' && c <= 'z')
++            d = c - 'a' + 10;
++        else if (c >= 'A' && c <= 'Z')
++            d = c - 'A' + 10;
++        else
++            break;
++        if (d >= base)
++            break;
++        if (acc > (lim - U(d)) / U(base))
++            overflow = true;
++        else
++            acc = acc * U(base) + U(d);
++    }
++    if (p == digits)
++        return {first, errc::invalid_argument};
++    if (overflow)
++        return {p, errc::result_out_of_range};
++    value = neg ? T(U(0) - acc) : T(acc);
++    return {p, errc()};
++}
++
++template <class T, class = enable_if_t<is_integral<T>::value>>
++to_chars_result to_chars(char *first, char *last, T value, int base = 10) {
++    using U = make_unsigned_t<T>;
++    char buf[sizeof(T) * 8 + 1];
++    int n = 0;
++    U v = U(value);
++    bool neg = is_signed<T>::value && value < 0;
++    if (neg)
++        v = U(0) - v;
++    do {
++        int d = int(v % U(base));
++        buf[n++] = char(d < 10 ? '0' + d : 'a' + d - 10);
++        v /= U(base);
++    } while (v);
++    if (last - first < n + (neg ? 1 : 0))
++        return {last, errc::value_too_large};
++    if (neg)
++        *first++ = '-';
++    while (n)
++        *first++ = buf[--n];
++    return {first, errc()};
++}
++
++} // namespace std
++
++#endif
+diff --git a/contrib/gcc6/include/concepts b/contrib/gcc6/include/concepts
+new file mode 100644
+index 0000000..ad5bd58
+--- /dev/null
++++ b/contrib/gcc6/include/concepts
+@@ -0,0 +1,8 @@
++// -*- C++ -*- GCC 6 stand-in for <concepts> (see contrib/gcc6/compat.h).
++// GCC 6 has no C++20 concepts; constraints in minisatip are guarded with
++// #if __cpp_concepts >= 201907L, so this header only has to exist.
++#ifndef MINISATIP_GCC6_CONCEPTS
++#define MINISATIP_GCC6_CONCEPTS
++#include "../compat.h"
++#include <type_traits>
++#endif
+diff --git a/contrib/gcc6/include/optional b/contrib/gcc6/include/optional
+new file mode 100644
+index 0000000..35d9da0
+--- /dev/null
++++ b/contrib/gcc6/include/optional
+@@ -0,0 +1,211 @@
++// -*- C++ -*- GCC 6 stand-in for <optional> (see contrib/gcc6/compat.h).
++// The C++17 std::optional interface minisatip uses; not constexpr-capable.
++#ifndef MINISATIP_GCC6_OPTIONAL
++#define MINISATIP_GCC6_OPTIONAL
++
++#include "../compat.h"
++#include <exception>
++#include <functional>
++#include <initializer_list>
++#include <memory>
++#include <new>
++#include <type_traits>
++#include <utility>
++
++namespace std {
++
++struct nullopt_t {
++    struct tag {};
++    constexpr explicit nullopt_t(tag) {}
++};
++constexpr nullopt_t nullopt{nullopt_t::tag{}};
++
++class bad_optional_access : public exception {
++  public:
++    const char *what() const noexcept override { return "bad optional access"; }
++};
++
++template <class T> class optional {
++    template <class U>
++    using fwd_ok = enable_if_t<is_constructible<T, U &&>::value &&
++                               !is_same<decay_t<U>, optional>::value &&
++                               !is_same<decay_t<U>, in_place_t>::value &&
++                               !is_same<decay_t<U>, nullopt_t>::value>;
++
++  public:
++    using value_type = T;
++
++    optional() noexcept : has_(false) {}
++    optional(nullopt_t) noexcept : has_(false) {}
++    optional(const optional &o) : has_(false) {
++        if (o.has_)
++            construct(*o);
++    }
++    optional(optional &&o) noexcept(is_nothrow_move_constructible<T>::value) : has_(false) {
++        if (o.has_)
++            construct(std::move(*o));
++    }
++    template <class U = T, class = fwd_ok<U>> optional(U &&v) : has_(false) {
++        construct(std::forward<U>(v));
++    }
++    template <class U, class = enable_if_t<is_constructible<T, const U &>::value &&
++                                           !is_same<U, T>::value>>
++    optional(const optional<U> &o) : has_(false) {
++        if (o)
++            construct(*o);
++    }
++    template <class... A> explicit optional(in_place_t, A &&...a) : has_(false) {
++        construct(std::forward<A>(a)...);
++    }
++    ~optional() { reset(); }
++
++    optional &operator=(nullopt_t) noexcept {
++        reset();
++        return *this;
++    }
++    optional &operator=(const optional &o) {
++        if (o.has_)
++            assign(*o);
++        else
++            reset();
++        return *this;
++    }
++    optional &operator=(optional &&o) noexcept(is_nothrow_move_assignable<T>::value &&
++                                               is_nothrow_move_constructible<T>::value) {
++        if (o.has_)
++            assign(std::move(*o));
++        else
++            reset();
++        return *this;
++    }
++    template <class U = T, class = fwd_ok<U>> optional &operator=(U &&v) {
++        assign(std::forward<U>(v));
++        return *this;
++    }
++
++    template <class... A> T &emplace(A &&...a) {
++        reset();
++        construct(std::forward<A>(a)...);
++        return **this;
++    }
++    void reset() noexcept {
++        if (has_) {
++            ptr()->~T();
++            has_ = false;
++        }
++    }
++    void swap(optional &o) {
++        if (has_ && o.has_) {
++            using std::swap;
++            swap(**this, *o);
++        } else if (has_) {
++            o.construct(std::move(**this));
++            reset();
++        } else if (o.has_) {
++            construct(std::move(*o));
++            o.reset();
++        }
++    }
++
++    bool has_value() const noexcept { return has_; }
++    explicit operator bool() const noexcept { return has_; }
++
++    T *operator->() { return ptr(); }
++    const T *operator->() const { return ptr(); }
++    T &operator*() & { return *ptr(); }
++    const T &operator*() const & { return *ptr(); }
++    T &&operator*() && { return std::move(*ptr()); }
++    const T &&operator*() const && { return std::move(*ptr()); }
++
++    T &value() & { return check(), *ptr(); }
++    const T &value() const & { return check(), *ptr(); }
++    T &&value() && { return check(), std::move(*ptr()); }
++
++    template <class U> T value_or(U &&d) const & {
++        return has_ ? **this : static_cast<T>(std::forward<U>(d));
++    }
++    template <class U> T value_or(U &&d) && {
++        return has_ ? std::move(**this) : static_cast<T>(std::forward<U>(d));
++    }
++
++  private:
++    void check() const {
++        if (!has_)
++            throw bad_optional_access();
++    }
++    T *ptr() { return reinterpret_cast<T *>(&storage_); }
++    const T *ptr() const { return reinterpret_cast<const T *>(&storage_); }
++    template <class... A> void construct(A &&...a) {
++        ::new (static_cast<void *>(&storage_)) T(std::forward<A>(a)...);
++        has_ = true;
++    }
++    template <class U> void assign(U &&v) {
++        if (has_)
++            **this = std::forward<U>(v);
++        else
++            construct(std::forward<U>(v));
++    }
++
++    typename aligned_storage<sizeof(T), alignof(T)>::type storage_;
++    bool has_;
++};
++
++template <class T> optional<decay_t<T>> make_optional(T &&v) {
++    return optional<decay_t<T>>(std::forward<T>(v));
++}
++template <class T, class... A> optional<T> make_optional(A &&...a) {
++    return optional<T>(in_place, std::forward<A>(a)...);
++}
++
++template <class T, class U> bool operator==(const optional<T> &a, const optional<U> &b) {
++    return bool(a) != bool(b) ? false : !a ? true : *a == *b;
++}
++template <class T, class U> bool operator!=(const optional<T> &a, const optional<U> &b) {
++    return !(a == b);
++}
++template <class T, class U> bool operator<(const optional<T> &a, const optional<U> &b) {
++    return !b ? false : !a ? true : *a < *b;
++}
++template <class T> bool operator==(const optional<T> &a, nullopt_t) noexcept { return !a; }
++template <class T> bool operator==(nullopt_t, const optional<T> &a) noexcept { return !a; }
++template <class T> bool operator!=(const optional<T> &a, nullopt_t) noexcept { return bool(a); }
++template <class T> bool operator!=(nullopt_t, const optional<T> &a) noexcept { return bool(a); }
++template <class T, class U, class = enable_if_t<!is_same<decay_t<U>, nullopt_t>::value>>
++bool operator==(const optional<T> &a, const U &v) {
++    return a && *a == v;
++}
++template <class T, class U, class = enable_if_t<!is_same<decay_t<U>, nullopt_t>::value>>
++bool operator==(const U &v, const optional<T> &a) {
++    return a && *a == v;
++}
++template <class T, class U, class = enable_if_t<!is_same<decay_t<U>, nullopt_t>::value>>
++bool operator!=(const optional<T> &a, const U &v) {
++    return !(a == v);
++}
++template <class T, class U, class = enable_if_t<!is_same<decay_t<U>, nullopt_t>::value>>
++bool operator!=(const U &v, const optional<T> &a) {
++    return !(a == v);
++}
++// ordering against a value: an empty optional is less than any value
++#define MOPT_ORD(op, empty_l, empty_r)                                          \
++    template <class T, class U,                                                \
++              class = enable_if_t<!is_same<decay_t<U>, nullopt_t>::value &&     \
++                                  !is_same<decay_t<U>, optional<T>>::value>>    \
++    bool operator op(const optional<T> &a, const U &v) {                       \
++        return a ? *a op v : empty_l;                                          \
++    }                                                                          \
++    template <class T, class U,                                                \
++              class = enable_if_t<!is_same<decay_t<U>, nullopt_t>::value &&     \
++                                  !is_same<decay_t<U>, optional<T>>::value>>    \
++    bool operator op(const U &v, const optional<T> &a) {                       \
++        return a ? v op *a : empty_r;                                          \
++    }
++MOPT_ORD(<, true, false)
++MOPT_ORD(<=, true, false)
++MOPT_ORD(>, false, true)
++MOPT_ORD(>=, false, true)
++#undef MOPT_ORD
++
++} // namespace std
++
++#endif
+diff --git a/contrib/gcc6/include/ranges b/contrib/gcc6/include/ranges
+new file mode 100644
+index 0000000..9685557
+--- /dev/null
++++ b/contrib/gcc6/include/ranges
+@@ -0,0 +1,136 @@
++// -*- C++ -*- GCC 6 stand-in for <ranges> (see contrib/gcc6/compat.h).
++// The range algorithms minisatip calls (as plain function templates over
++// anything with begin/end, with optional projections) and views::iota.
++#ifndef MINISATIP_GCC6_RANGES
++#define MINISATIP_GCC6_RANGES
++
++#include "../compat.h"
++#include <algorithm>
++#include <functional>
++#include <iterator>
++#include <utility>
++
++namespace std {
++namespace ranges {
++
++struct identity {
++    template <class T> constexpr T &&operator()(T &&t) const noexcept {
++        return std::forward<T>(t);
++    }
++};
++
++template <class R, class T, class P = identity> auto find(R &&r, const T &v, P proj = {}) {
++    auto it = std::begin(r), e = std::end(r);
++    for (; it != e; ++it)
++        if (std::invoke(proj, *it) == v)
++            break;
++    return it;
++}
++template <class R, class F, class P = identity> auto find_if(R &&r, F f, P proj = {}) {
++    auto it = std::begin(r), e = std::end(r);
++    for (; it != e; ++it)
++        if (std::invoke(f, std::invoke(proj, *it)))
++            break;
++    return it;
++}
++template <class R, class F, class P = identity> auto find_if_not(R &&r, F f, P proj = {}) {
++    auto it = std::begin(r), e = std::end(r);
++    for (; it != e; ++it)
++        if (!std::invoke(f, std::invoke(proj, *it)))
++            break;
++    return it;
++}
++template <class R, class F, class P = identity> bool any_of(R &&r, F f, P proj = {}) {
++    return find_if(r, std::move(f), std::move(proj)) != std::end(r);
++}
++template <class R, class F, class P = identity> bool all_of(R &&r, F f, P proj = {}) {
++    return find_if_not(r, std::move(f), std::move(proj)) == std::end(r);
++}
++template <class R, class F, class P = identity> bool none_of(R &&r, F f, P proj = {}) {
++    return !any_of(r, std::move(f), std::move(proj));
++}
++template <class R, class T, class P = identity> auto count(R &&r, const T &v, P proj = {}) {
++    typename iterator_traits<decltype(std::begin(r))>::difference_type n = 0;
++    for (auto &&x : r)
++        if (std::invoke(proj, x) == v)
++            ++n;
++    return n;
++}
++template <class R, class F, class P = identity> auto count_if(R &&r, F f, P proj = {}) {
++    typename iterator_traits<decltype(std::begin(r))>::difference_type n = 0;
++    for (auto &&x : r)
++        if (std::invoke(f, std::invoke(proj, x)))
++            ++n;
++    return n;
++}
++template <class R1, class R2, class Pred = equal_to<>>
++bool equal(R1 &&a, R2 &&b, Pred pred = {}) {
++    auto i = std::begin(a), ie = std::end(a);
++    auto j = std::begin(b), je = std::end(b);
++    for (; i != ie && j != je; ++i, ++j)
++        if (!std::invoke(pred, *i, *j))
++            return false;
++    return i == ie && j == je;
++}
++template <class I, class O> struct in_out_result {
++    I in;
++    O out;
++};
++template <class R, class O> auto copy(R &&r, O out) {
++    auto i = std::begin(r), e = std::end(r);
++    for (; i != e; ++i, ++out)
++        *out = *i;
++    return in_out_result<decltype(i), O>{i, out};
++}
++template <class R, class Comp = less<>> void sort(R &&r, Comp c = {}) {
++    std::sort(std::begin(r), std::end(r), c);
++}
++
++// views::iota(a, b): the integers [a, b)
++template <class T> class iota_view {
++  public:
++    class iterator {
++      public:
++        using iterator_category = input_iterator_tag;
++        using value_type = T;
++        using difference_type = ptrdiff_t;
++        using pointer = const T *;
++        using reference = T;
++        constexpr explicit iterator(T v) : v_(v) {}
++        constexpr T operator*() const { return v_; }
++        iterator &operator++() {
++            ++v_;
++            return *this;
++        }
++        iterator operator++(int) {
++            iterator t = *this;
++            ++v_;
++            return t;
++        }
++        constexpr bool operator==(const iterator &o) const { return v_ == o.v_; }
++        constexpr bool operator!=(const iterator &o) const { return v_ != o.v_; }
++
++      private:
++        T v_;
++    };
++    constexpr iota_view(T a, T b) : a_(a), b_(b) {}
++    constexpr iterator begin() const { return iterator(a_); }
++    constexpr iterator end() const { return iterator(b_); }
++
++  private:
++    T a_, b_;
++};
++
++namespace views {
++template <class T, class U> constexpr iota_view<common_type_t<T, U>> iota(T a, U b) {
++    return iota_view<common_type_t<T, U>>(a, b);
++}
++} // namespace views
++
++} // namespace ranges
++
++namespace views = ranges::views;
++
++} // namespace std
++
++#endif
+diff --git a/contrib/gcc6/include/span b/contrib/gcc6/include/span
+new file mode 100644
+index 0000000..47ab3ba
+--- /dev/null
++++ b/contrib/gcc6/include/span
+@@ -0,0 +1,57 @@
++// -*- C++ -*- GCC 6 stand-in for <span> (see contrib/gcc6/compat.h).
++// Dynamic extent only. No class template argument deduction in GCC 6, so
++// "std::span(x)" needs the element type spelled out at the call site.
++#ifndef MINISATIP_GCC6_SPAN
++#define MINISATIP_GCC6_SPAN
++
++#include "../compat.h"
++#include <array>
++#include <cstddef>
++#include <iterator>
++#include <type_traits>
++
++namespace std {
++
++constexpr size_t dynamic_extent = size_t(-1);
++
++template <class T, size_t Extent = dynamic_extent> class span {
++  public:
++    using element_type = T;
++    using value_type = remove_cv_t<T>;
++    using size_type = size_t;
++    using pointer = T *;
++    using reference = T &;
++    using iterator = T *;
++
++    constexpr span() noexcept : p_(nullptr), n_(0) {}
++    constexpr span(T *p, size_t n) : p_(p), n_(n) {}
++    template <size_t N> constexpr span(T (&a)[N]) noexcept : p_(a), n_(N) {}
++    template <class U, size_t N> constexpr span(array<U, N> &a) noexcept : p_(a.data()), n_(N) {}
++    template <class U, size_t N>
++    constexpr span(const array<U, N> &a) noexcept : p_(a.data()), n_(N) {}
++    template <class C, class = decltype(std::declval<C &>().data())>
++    constexpr span(C &c) : p_(c.data()), n_(c.size()) {}
++
++    constexpr T *data() const noexcept { return p_; }
++    constexpr size_t size() const noexcept { return n_; }
++    constexpr bool empty() const noexcept { return n_ == 0; }
++    constexpr T &operator[](size_t i) const { return p_[i]; }
++    constexpr T *begin() const noexcept { return p_; }
++    constexpr T *end() const noexcept { return p_ + n_; }
++    constexpr T &front() const { return p_[0]; }
++    constexpr T &back() const { return p_[n_ - 1]; }
++
++    constexpr span first(size_t n) const { return span(p_, n); }
++    constexpr span last(size_t n) const { return span(p_ + n_ - n, n); }
++    constexpr span subspan(size_t off, size_t n = dynamic_extent) const {
++        return span(p_ + off, n == dynamic_extent ? n_ - off : n);
++    }
++
++  private:
++    T *p_;
++    size_t n_;
++};
++
++} // namespace std
++
++#endif
+diff --git a/contrib/gcc6/include/string_view b/contrib/gcc6/include/string_view
+new file mode 100644
+index 0000000..f4e2fb4
+--- /dev/null
++++ b/contrib/gcc6/include/string_view
+@@ -0,0 +1,310 @@
++// -*- C++ -*- GCC 6 stand-in for <string_view> (see contrib/gcc6/compat.h).
++// C++17 std::basic_string_view plus the C++20/23 members minisatip uses
++// (starts_with, ends_with, contains). One deliberate difference: the
++// conversion to std::basic_string is implicit, standing in for the C++17
++// std::string members that take a string_view (assign, append, +=, find,
++// compare, insert...), which libstdc++ 6's std::string does not have.
++#ifndef MINISATIP_GCC6_STRING_VIEW
++#define MINISATIP_GCC6_STRING_VIEW
++
++#include "../compat.h"
++#include <algorithm>
++#include <cstddef>
++#include <functional>
++#include <iterator>
++#include <ostream>
++#include <stdexcept>
++#include <string>
++
++namespace std {
++
++template <class CharT, class Traits = char_traits<CharT>> class basic_string_view {
++  public:
++    using traits_type = Traits;
++    using value_type = CharT;
++    using pointer = CharT *;
++    using const_pointer = const CharT *;
++    using reference = CharT &;
++    using const_reference = const CharT &;
++    using const_iterator = const CharT *;
++    using iterator = const_iterator;
++    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
++    using reverse_iterator = const_reverse_iterator;
++    using size_type = size_t;
++    using difference_type = ptrdiff_t;
++    static constexpr size_type npos = size_type(-1);
++
++    constexpr basic_string_view() noexcept : d_(nullptr), n_(0) {}
++    constexpr basic_string_view(const basic_string_view &) noexcept = default;
++    constexpr basic_string_view(const CharT *s, size_type n) : d_(s), n_(n) {}
++    constexpr basic_string_view(const CharT *s) : d_(s), n_(len(s)) {}
++    template <class A>
++    basic_string_view(const basic_string<CharT, Traits, A> &s) noexcept
++        : d_(s.data()), n_(s.size()) {}
++    basic_string_view &operator=(const basic_string_view &) noexcept = default;
++
++    template <class A> operator basic_string<CharT, Traits, A>() const {
++        return basic_string<CharT, Traits, A>(d_, n_);
++    }
++
++    constexpr const_iterator begin() const noexcept { return d_; }
++    constexpr const_iterator end() const noexcept { return d_ + n_; }
++    constexpr const_iterator cbegin() const noexcept { return d_; }
++    constexpr const_iterator cend() const noexcept { return d_ + n_; }
++    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
++    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
++
++    constexpr size_type size() const noexcept { return n_; }
++    constexpr size_type length() const noexcept { return n_; }
++    constexpr size_type max_size() const noexcept { return npos / sizeof(CharT) / 2; }
++    constexpr bool empty() const noexcept { return n_ == 0; }
++
++    constexpr const_reference operator[](size_type i) const { return d_[i]; }
++    const_reference at(size_type i) const {
++        if (i >= n_)
++            throw out_of_range("string_view::at");
++        return d_[i];
++    }
++    constexpr const_reference front() const { return d_[0]; }
++    constexpr const_reference back() const { return d_[n_ - 1]; }
++    constexpr const_pointer data() const noexcept { return d_; }
++
++    void remove_prefix(size_type n) {
++        d_ += n;
++        n_ -= n;
++    }
++    void remove_suffix(size_type n) { n_ -= n; }
++    void swap(basic_string_view &o) noexcept {
++        std::swap(d_, o.d_);
++        std::swap(n_, o.n_);
++    }
++
++    size_type copy(CharT *dst, size_type n, size_type pos = 0) const {
++        if (pos > n_)
++            throw out_of_range("string_view::copy");
++        size_type r = std::min(n, n_ - pos);
++        Traits::copy(dst, d_ + pos, r);
++        return r;
++    }
++    basic_string_view substr(size_type pos = 0, size_type n = npos) const {
++        if (pos > n_)
++            throw out_of_range("string_view::substr");
++        return basic_string_view(d_ + pos, std::min(n, n_ - pos));
++    }
++
++    int compare(basic_string_view o) const noexcept {
++        int r = Traits::compare(d_, o.d_, std::min(n_, o.n_));
++        if (r)
++            return r;
++        return n_ < o.n_ ? -1 : n_ > o.n_ ? 1 : 0;
++    }
++    int compare(size_type p, size_type n, basic_string_view o) const {
++        return substr(p, n).compare(o);
++    }
++    int compare(size_type p1, size_type n1, basic_string_view o, size_type p2,
++                size_type n2) const {
++        return substr(p1, n1).compare(o.substr(p2, n2));
++    }
++    int compare(const CharT *s) const { return compare(basic_string_view(s)); }
++    int compare(size_type p, size_type n, const CharT *s) const {
++        return substr(p, n).compare(basic_string_view(s));
++    }
++    int compare(size_type p, size_type n1, const CharT *s, size_type n2) const {
++        return substr(p, n1).compare(basic_string_view(s, n2));
++    }
++
++    // C++20 / C++23
++    bool starts_with(basic_string_view x) const noexcept {
++        return n_ >= x.n_ && Traits::compare(d_, x.d_, x.n_) == 0;
++    }
++    bool starts_with(CharT c) const noexcept { return n_ && Traits::eq(d_[0], c); }
++    bool starts_with(const CharT *s) const { return starts_with(basic_string_view(s)); }
++    bool ends_with(basic_string_view x) const noexcept {
++        return n_ >= x.n_ && Traits::compare(d_ + n_ - x.n_, x.d_, x.n_) == 0;
++    }
++    bool ends_with(CharT c) const noexcept { return n_ && Traits::eq(d_[n_ - 1], c); }
++    bool ends_with(const CharT *s) const { return ends_with(basic_string_view(s)); }
++    bool contains(basic_string_view x) const noexcept { return find(x) != npos; }
++    bool contains(CharT c) const noexcept { return find(c) != npos; }
++    bool contains(const CharT *s) const { return find(s) != npos; }
++
++    size_type find(basic_string_view x, size_type pos = 0) const noexcept {
++        if (x.n_ == 0)
++            return pos <= n_ ? pos : npos;
++        for (; pos + x.n_ <= n_; ++pos)
++            if (Traits::eq(d_[pos], x.d_[0]) &&
++                Traits::compare(d_ + pos + 1, x.d_ + 1, x.n_ - 1) == 0)
++                return pos;
++        return npos;
++    }
++    size_type find(CharT c, size_type pos = 0) const noexcept {
++        for (; pos < n_; ++pos)
++            if (Traits::eq(d_[pos], c))
++                return pos;
++        return npos;
++    }
++    size_type find(const CharT *s, size_type pos, size_type n) const {
++        return find(basic_string_view(s, n), pos);
++    }
++    size_type find(const CharT *s, size_type pos = 0) const {
++        return find(basic_string_view(s), pos);
++    }
++    size_type rfind(basic_string_view x, size_type pos = npos) const noexcept {
++        if (x.n_ > n_)
++            return npos;
++        pos = std::min(pos, n_ - x.n_);
++        for (;; --pos) {
++            if (Traits::compare(d_ + pos, x.d_, x.n_) == 0)
++                return pos;
++            if (pos == 0)
++                return npos;
++        }
++    }
++    size_type rfind(CharT c, size_type pos = npos) const noexcept {
++        if (!n_)
++            return npos;
++        pos = std::min(pos, n_ - 1);
++        for (;; --pos) {
++            if (Traits::eq(d_[pos], c))
++                return pos;
++            if (pos == 0)
++                return npos;
++        }
++    }
++    size_type rfind(const CharT *s, size_type pos, size_type n) const {
++        return rfind(basic_string_view(s, n), pos);
++    }
++    size_type rfind(const CharT *s, size_type pos = npos) const {
++        return rfind(basic_string_view(s), pos);
++    }
++    size_type find_first_of(basic_string_view x, size_type pos = 0) const noexcept {
++        for (; pos < n_; ++pos)
++            if (x.find(d_[pos]) != npos)
++                return pos;
++        return npos;
++    }
++    size_type find_first_of(CharT c, size_type pos = 0) const noexcept { return find(c, pos); }
++    size_type find_first_of(const CharT *s, size_type pos = 0) const {
++        return find_first_of(basic_string_view(s), pos);
++    }
++    size_type find_last_of(basic_string_view x, size_type pos = npos) const noexcept {
++        if (!n_)
++            return npos;
++        pos = std::min(pos, n_ - 1);
++        for (;; --pos) {
++            if (x.find(d_[pos]) != npos)
++                return pos;
++            if (pos == 0)
++                return npos;
++        }
++    }
++    size_type find_last_of(CharT c, size_type pos = npos) const noexcept { return rfind(c, pos); }
++    size_type find_last_of(const CharT *s, size_type pos = npos) const {
++        return find_last_of(basic_string_view(s), pos);
++    }
++    size_type find_first_not_of(basic_string_view x, size_type pos = 0) const noexcept {
++        for (; pos < n_; ++pos)
++            if (x.find(d_[pos]) == npos)
++                return pos;
++        return npos;
++    }
++    size_type find_first_not_of(CharT c, size_type pos = 0) const noexcept {
++        for (; pos < n_; ++pos)
++            if (!Traits::eq(d_[pos], c))
++                return pos;
++        return npos;
++    }
++    size_type find_first_not_of(const CharT *s, size_type pos = 0) const {
++        return find_first_not_of(basic_string_view(s), pos);
++    }
++    size_type find_last_not_of(basic_string_view x, size_type pos = npos) const noexcept {
++        if (!n_)
++            return npos;
++        pos = std::min(pos, n_ - 1);
++        for (;; --pos) {
++            if (x.find(d_[pos]) == npos)
++                return pos;
++            if (pos == 0)
++                return npos;
++        }
++    }
++    size_type find_last_not_of(CharT c, size_type pos = npos) const noexcept {
++        return find_last_not_of(basic_string_view(&c, 1), pos);
++    }
++    size_type find_last_not_of(const CharT *s, size_type pos = npos) const {
++        return find_last_not_of(basic_string_view(s), pos);
++    }
++
++  private:
++    static constexpr size_type len(const CharT *s) {
++        size_type n = 0;
++        while (s && !Traits::eq(s[n], CharT()))
++            ++n;
++        return n;
++    }
++    const CharT *d_;
++    size_type n_;
++};
++
++template <class C, class T>
++constexpr typename basic_string_view<C, T>::size_type basic_string_view<C, T>::npos;
++
++// Comparisons: the type_identity_t parameter takes anything convertible
++// (std::string, const char *), as the standard's "sufficient additional
++// overloads" do.
++#define MSV_CMP(op, expr)                                                      \
++    template <class C, class T>                                                \
++    bool operator op(basic_string_view<C, T> a, basic_string_view<C, T> b) noexcept { \
++        return expr;                                                           \
++    }                                                                          \
++    template <class C, class T>                                                \
++    bool operator op(basic_string_view<C, T> a,                                \
++                     type_identity_t<basic_string_view<C, T>> b) noexcept {    \
++        return expr;                                                           \
++    }                                                                          \
++    template <class C, class T>                                                \
++    bool operator op(type_identity_t<basic_string_view<C, T>> a,               \
++                     basic_string_view<C, T> b) noexcept {                     \
++        return expr;                                                           \
++    }
++MSV_CMP(==, a.size() == b.size() && a.compare(b) == 0)
++MSV_CMP(!=, !(a.size() == b.size() && a.compare(b) == 0))
++MSV_CMP(<, a.compare(b) < 0)
++MSV_CMP(>, a.compare(b) > 0)
++MSV_CMP(<=, a.compare(b) <= 0)
++MSV_CMP(>=, a.compare(b) >= 0)
++#undef MSV_CMP
++
++template <class C, class T>
++basic_ostream<C, T> &operator<<(basic_ostream<C, T> &os, basic_string_view<C, T> v) {
++    return os.write(v.data(), static_cast<streamsize>(v.size()));
++}
++
++template <class C, class T, class A>
++basic_string<C, T, A> &operator+=(basic_string<C, T, A> &s, basic_string_view<C, T> v) {
++    return s.append(v.data(), v.size());
++}
++
++using string_view = basic_string_view<char>;
++using wstring_view = basic_string_view<wchar_t>;
++using u16string_view = basic_string_view<char16_t>;
++using u32string_view = basic_string_view<char32_t>;
++
++template <> struct hash<string_view> {
++    size_t operator()(string_view v) const noexcept {
++        return _Hash_impl::hash(v.data(), v.size());
++    }
++};
++
++inline namespace literals {
++inline namespace string_view_literals {
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wliteral-suffix"
++constexpr string_view operator""sv(const char *s, size_t n) noexcept { return string_view(s, n); }
++#pragma GCC diagnostic pop
++} // namespace string_view_literals
++} // namespace literals
++
++} // namespace std
++
++#endif
+-- 
+2.47.3
+

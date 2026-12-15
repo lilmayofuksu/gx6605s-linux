@@ -1,0 +1,12 @@
+#!/bin/sh
+# Hardware watchdog (gx6605s-wdt): if userspace stops feeding it for 60 s
+# the SoC resets, and the loader autoboots mainline again. The restart
+# handler of the same driver implements `reboot`.
+case "$1" in
+start)
+	[ -c /dev/watchdog ] && watchdog -T 60 -t 10 /dev/watchdog
+	;;
+stop)
+	killall watchdog 2>/dev/null	# no magic close: a stop still ends in a reset
+	;;
+esac

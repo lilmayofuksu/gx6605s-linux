@@ -1,0 +1,186 @@
+From ac85b1217f5940b827beb8be617eb5f39aed33a2 Mon Sep 17 00:00:00 2001
+From: gcc6-port <gcc6@localhost>
+Date: Tue, 15 Dec 2026 10:54:55 +0300
+Subject: [PATCH 3/3] gcc6: hand fixes: segmented_pool.h without concepts/if
+ constexpr, set::contains, span CTAD
+
+---
+ src/adapter.cpp            |  4 +--
+ src/pmt.cpp                |  2 +-
+ src/stream.cpp             |  2 +-
+ src/utils/segmented_pool.h | 62 ++++++++++++++++++++++++++++++--------
+ 4 files changed, 54 insertions(+), 16 deletions(-)
+
+diff --git a/src/adapter.cpp b/src/adapter.cpp
+index f651e1d..e4b85d3 100644
+--- a/src/adapter.cpp
++++ b/src/adapter.cpp
+@@ -1348,7 +1348,7 @@ int sync_pids(int sid, int aid, transponder *tp) {
+     for (int i = 0; i < MAX_PIDS; i++) {
+         if (ad->pids[i].flags > PID_STATE_INACTIVE) {
+             if (ad->pids[i].has_stream(sid)) {
+-                if (!tp->pids.contains(ad->pids[i].pid)) {
++                if (!tp->pids.count(ad->pids[i].pid)) {
+                     mark_pid_deleted(aid, sid, ad->pids[i].pid, &ad->pids[i]);
+                 }
+             }
+@@ -1542,7 +1542,7 @@ char *describe_adapter(int sid, int aid, char *dad, size_t ld) {
+     }
+ 
+     if (!use_ad) {
+-        if (t->pids.contains(8192))
++        if (t->pids.count(8192))
+             strlcatf(dad, ld, len, "%s", "all");
+         else if (!t->pids.empty()) {
+             std::string pids_str = iterable_to_string(t->pids);
+diff --git a/src/pmt.cpp b/src/pmt.cpp
+index f5956bd..8c92222 100644
+--- a/src/pmt.cpp
++++ b/src/pmt.cpp
+@@ -1054,7 +1054,7 @@ int pmt_decrypt_stream(adapter *ad) {
+     }
+ 
+     // decrypt everything that's left
+-    for (int id : std::span(pmt_id).first(pmt_ids)) {
++    for (int id : std::span<int>(pmt_id).first(pmt_ids)) {
+         pmt = pmts[static_cast<size_t>(id)];
+         if (pmt && pmt->blen > 0)
+             decrypt_batch(pmt);
+diff --git a/src/stream.cpp b/src/stream.cpp
+index ec92091..c934cd4 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -318,7 +318,7 @@ int start_play(streams *sid, sockets *s) {
+     }
+     bool pids_empty_or_zero =
+         sid->tp.pids.empty() ||
+-        (sid->tp.pids.size() == 1 && sid->tp.pids.contains(0));
++        (sid->tp.pids.size() == 1 && sid->tp.pids.count(0));
+     if (pids_empty_or_zero)
+         s->flush_enqued_data = 1;
+     sid->do_play = 1;
+diff --git a/src/utils/segmented_pool.h b/src/utils/segmented_pool.h
+index df5cdcf..ed6dedd 100644
+--- a/src/utils/segmented_pool.h
++++ b/src/utils/segmented_pool.h
+@@ -13,10 +13,12 @@
+ #include <type_traits>
+ 
+ // Fixed bucket size for all pools; capacity is buckets * this.
+-inline constexpr size_t kSegmentBucketSize = 64;
++// (gcc6: constexpr at namespace scope, no C++17 inline variable)
++constexpr size_t kSegmentBucketSize = 64;
+ 
+ // Objects recyclable through obtain(): default-constructible with
+ // an id plus atomic enabled/allocated flags.
++#if __cpp_concepts >= 201907L
+ template <typename U>
+ concept ReusableObject = requires(U *u, bool expected) {
+     requires std::default_initializable<U>;
+@@ -29,13 +31,41 @@ concept ReusableObject = requires(U *u, bool expected) {
+         u->allocated.compare_exchange_strong(expected, true)
+     } -> std::same_as<bool>;
+ };
++#else
++// gcc6: the same requirements as a C++14 detection trait
++template <typename... Ts> struct reusable_object_void {
++    using type = void;
++};
++template <typename U, typename = void>
++struct reusable_object_check : std::false_type {};
++template <typename U>
++struct reusable_object_check<
++    U, typename reusable_object_void<
++           decltype(std::declval<U *>()->id = 0),
++           decltype(std::declval<U *>()->enabled = false),
++           decltype(std::declval<U *>()->allocated.compare_exchange_strong(
++               std::declval<bool &>(), true))>::type>
++    : std::integral_constant<
++          bool,
++          std::is_default_constructible<U>::value &&
++              std::is_same<std::remove_cvref_t<decltype(std::declval<U *>()->enabled)>,
++                           std::atomic<bool>>::value &&
++              std::is_same<decltype(std::declval<U *>()->allocated.compare_exchange_strong(
++                               std::declval<bool &>(), true)),
++                           bool>::value> {};
++template <typename U>
++constexpr bool ReusableObject = reusable_object_check<U>::value;
++#endif
+ 
+ // Segmented pool: fixed 64-slot buckets, atomic length, live
+ // iteration. MaxLive caps obtain/reserve below capacity.
+ template <typename T, size_t MaxSegs,
+           size_t MaxLive = MaxSegs * kSegmentBucketSize>
++#if __cpp_concepts >= 201907L
+ requires std::is_trivially_copyable_v<T>
++#endif
+ class SegmentedPool {
++    static_assert(std::is_trivially_copyable<T>::value, "slots hold trivially copyable values");
+   public:
+     static constexpr size_t kBucketSize = kSegmentBucketSize;
+     static constexpr size_t kBucketBits = 6;
+@@ -53,13 +83,9 @@ class SegmentedPool {
+     // blank every published slot. Single-threaded use only.
+     void destroy_all() {
+         size_ = 0;
++        // gcc6: tag dispatch instead of if constexpr
+         for_each_published([](std::atomic<T> &s) {
+-            if constexpr (std::is_pointer_v<T>) {
+-                delete static_cast<T>(s);
+-                s = nullptr;
+-            } else {
+-                s = T{};
+-            }
++            blank_slot(s, std::is_pointer<T>{});
+         });
+     }
+     // Destruction runs teardown, then releases the buckets.
+@@ -108,7 +134,9 @@ class SegmentedPool {
+     // Claim a free object, reusing a released slot when possible;
+     // nullptr when full. The common entry point for adding objects.
+     T obtain()
++#if __cpp_concepts >= 201907L
+     requires(std::is_pointer_v<T> && ReusableObject<std::remove_pointer_t<T>>)
++#endif
+     {
+         using U = std::remove_pointer_t<T>;
+         auto scan = [&](size_t n) -> U * {
+@@ -215,6 +243,8 @@ class SegmentedPool {
+         bool operator==(const iterator &o) const {
+             return index_ == o.index_ || (index_ >= end_ && o.index_ >= o.end_);
+         }
++        // gcc6: no C++20 rewritten != from ==
++        bool operator!=(const iterator &o) const { return !(*this == o); }
+ 
+       private:
+         friend class SegmentedPool;
+@@ -271,13 +301,21 @@ class SegmentedPool {
+ 
+     // Live for default iteration: enabled objects, or every value
+     // when T has no flag (int test pools, raw int* slots).
++    // gcc6: tag dispatch instead of if constexpr
+     static bool live(T v) {
+-        if constexpr (std::is_pointer_v<T> &&
+-                      ReusableObject<std::remove_pointer_t<T>>)
+-            return v && v->enabled;
+-        else
+-            return true;
++        return live_impl(
++            v, std::integral_constant<bool,
++                                      std::is_pointer<T>::value &&
++                                          ReusableObject<std::remove_pointer_t<T>>>{});
++    }
++    static bool live_impl(T v, std::true_type) { return v && v->enabled; }
++    static bool live_impl(T, std::false_type) { return true; }
++
++    static void blank_slot(std::atomic<T> &s, std::true_type) {
++        delete static_cast<T>(s);
++        s = nullptr;
+     }
++    static void blank_slot(std::atomic<T> &s, std::false_type) { s = T{}; }
+ 
+     // Mutable: first touch publishes buckets even through const loads.
+     mutable std::array<std::atomic<Bucket *>, MaxSegs> buckets_;
+-- 
+2.47.3
+
