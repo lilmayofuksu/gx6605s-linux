@@ -1,0 +1,21 @@
+# CMake toolchain file for the GCC 16.2 / uClibc-ng 1.0.60 C-SKY ABIV1 (CK610)
+# toolchain built by build-toolchain.sh.
+#   cmake -B build -DCMAKE_TOOLCHAIN_FILE=.../csky-ck610.cmake -DCSKY_TOOLCHAIN=<PREFIX>
+# (or set CSKY_TOOLCHAIN in the environment).
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR csky)
+if(NOT CSKY_TOOLCHAIN)
+  if(DEFINED ENV{CSKY_TOOLCHAIN})
+    set(CSKY_TOOLCHAIN "$ENV{CSKY_TOOLCHAIN}")
+  else()
+    message(FATAL_ERROR "Set CSKY_TOOLCHAIN to the toolchain prefix (build-toolchain.sh's PREFIX)")
+  endif()
+endif()
+set(CMAKE_C_COMPILER ${CSKY_TOOLCHAIN}/bin/csky-linux-uclibc-gcc)
+set(CMAKE_CXX_COMPILER ${CSKY_TOOLCHAIN}/bin/csky-linux-uclibc-g++)
+set(CMAKE_SYSROOT ${CSKY_TOOLCHAIN}/csky-linux-uclibc/sysroot)
+set(CMAKE_FIND_ROOT_PATH ${CMAKE_SYSROOT})
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

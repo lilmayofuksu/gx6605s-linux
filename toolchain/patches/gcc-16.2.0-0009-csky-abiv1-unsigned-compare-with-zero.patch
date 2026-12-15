@@ -1,0 +1,52 @@
+C-SKY ABIV1: unsigned comparisons with zero
+
+csky_gen_compare left (leu x 0) alone, which no pattern matches (internal
+compiler error, found by csmith), and cmpgeusi_0 implemented the
+always-true (geu x 0) as cmpnei x, 0, i.e. x != 0.  Turn x <=u 0 into
+x == 0, compare x with itself for x >=u 0 and x <u 0, and make
+cmpgeusi_0 output cmphs x, x.
+
+diff -ruN a/gcc/config/csky/abiv1_csky.cc b/gcc/config/csky/abiv1_csky.cc
+--- a/gcc/config/csky/abiv1_csky.cc	2026-12-16 00:19:59.101341614 +0300
++++ b/gcc/config/csky/abiv1_csky.cc	2026-12-16 00:18:41.000000000 +0300
+@@ -777,6 +777,21 @@
+             code = NE;
+           break;
+ 
++        case LEU:
++          /* Unsigned <= 0 is the same as == 0 (there is no cmphs with an
++             immediate).  */
++          if (val == 0)
++            code = EQ;
++          break;
++
++        case GEU:
++        case LTU:
++          /* Unsigned >= 0 is always true and < 0 always false: compare
++             the operand with itself (cmphs x, x always sets C).  */
++          if (val == 0)
++            op1 = op0;
++          break;
++
+           /* Check whether (LE A imm) can become (LT A imm + 1),
+              or (GT A imm) can become (GE A imm + 1).  */
+         case GT:
+diff -ruN a/gcc/config/csky/abiv1_csky.md b/gcc/config/csky/abiv1_csky.md
+--- a/gcc/config/csky/abiv1_csky.md	2026-12-16 00:06:51.449372523 +0300
++++ b/gcc/config/csky/abiv1_csky.md	2026-12-16 00:19:06.000000000 +0300
+@@ -219,12 +219,14 @@
+   "cmphs\t%0, %1"
+   [(set_attr "type" "cmp")])
+ 
++;; Unsigned >= 0 is always true.  (This used to output "cmpnei %0, 0",
++;; i.e. != 0.)
+ (define_insn "cmpgeusi_0"
+   [(set (reg:CC CC_REGNUM)
+         (geu:CC (match_operand:SI 0 "csky_arith_reg_operand" "r")
+                 (const_int 0)))]
+   ""
+-  "cmpnei\t%0, 0"
++  "cmphs\t%0, %0"
+   [(set_attr "type" "cmp")])
+ 
+ (define_insn "cmpleusi_t"

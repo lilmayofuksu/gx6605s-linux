@@ -1,0 +1,17 @@
+--- a/gas/config/tc-csky.c	2026-07-26 02:00:00.000000000 +0300
++++ b/gas/config/tc-csky.c	2026-12-15 18:16:54.000000000 +0300
+@@ -5671,8 +5671,13 @@
+ {
+   arelent *rel;
+ 
++  /* For CSKY V1, md_apply_fix returns early for fixups against symbols in
++     another section, before BFD_RELOC_32 is mapped, so a PC-relative word
++     (e.g. the FDE initial location that .cfi_* emits in .eh_frame) would
++     otherwise come out as an absolute R_CKCORE_ADDR32.  */
+   if (fixP->fx_pcrel
+-      && fixP->fx_r_type == BFD_RELOC_CKCORE_ADDR32)
++      && (fixP->fx_r_type == BFD_RELOC_CKCORE_ADDR32
++	  || fixP->fx_r_type == BFD_RELOC_32))
+     fixP->fx_r_type = BFD_RELOC_CKCORE_PCREL32;
+ 
+   rel = notes_alloc (sizeof (arelent));

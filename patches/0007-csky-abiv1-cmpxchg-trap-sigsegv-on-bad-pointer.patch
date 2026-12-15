@@ -1,0 +1,66 @@
+diff -ruN a/arch/csky/kernel/atomic.S b/arch/csky/kernel/atomic.S
+--- a/arch/csky/kernel/atomic.S	2026-12-15 20:04:42.855494408 +0300
++++ b/arch/csky/kernel/atomic.S	2026-12-15 20:04:42.895495290 +0300
+@@ -49,6 +49,7 @@
+ 3:
+ #endif
+ 	mvc	a0
++4:
+ 	ldw	a3, (sp, 0)
+ 	mtcr	a3, epc
+ 	ldw     a3, (sp, 4)
+@@ -58,4 +59,36 @@
+ 	addi	sp, 16
+ 	KSPTOUSP
+ 	rte
++#ifndef CONFIG_CPU_HAS_LDSTEX
++	/*
++	 * The user passed a bad pointer: rather than oops in do_page_fault,
++	 * queue SIGSEGV for the task and return "failed" (a0 = 1).  The C
++	 * call may clobber the caller-saved registers, which here still hold
++	 * user state (only a0 and a3 are outputs of the trap), so save them.
++	 */
++5:
++	subi	sp, 24
++	stw	r1, (sp, 0)
++	stw	a1, (sp, 4)
++	stw	a2, (sp, 8)
++	stw	r6, (sp, 12)
++	stw	r7, (sp, 16)
++	stw	r15, (sp, 20)
++	mov	a0, a2
++	jbsr	csky_cmpxchg_bad_addr
++	ldw	r1, (sp, 0)
++	ldw	a1, (sp, 4)
++	ldw	a2, (sp, 8)
++	ldw	r6, (sp, 12)
++	ldw	r7, (sp, 16)
++	ldw	r15, (sp, 20)
++	addi	sp, 24
++	movi	a0, 1
++	br	4b
++	.section __ex_table, "a"
++	.align	2
++	.long	csky_cmpxchg_ldw, 5b
++	.long	csky_cmpxchg_stw, 5b
++	.previous
++#endif
+ END(csky_cmpxchg)
+diff -ruN a/arch/csky/mm/fault.c b/arch/csky/mm/fault.c
+--- a/arch/csky/mm/fault.c	2026-12-15 20:04:42.859494496 +0300
++++ b/arch/csky/mm/fault.c	2026-12-15 20:04:42.895495290 +0300
+@@ -51,6 +51,14 @@
+ }
+ #endif
+ 
++#ifndef CONFIG_CPU_HAS_LDSTEX
++/* Called from the trap 2 (cmpxchg) emulation when the user pointer faults.  */
++asmlinkage void csky_cmpxchg_bad_addr(unsigned long addr)
++{
++	force_sig_fault(SIGSEGV, SEGV_MAPERR, (void __user *)addr);
++}
++#endif
++
+ static inline void no_context(struct pt_regs *regs, unsigned long addr)
+ {
+ 	current->thread.trap_no = trap_no(regs);

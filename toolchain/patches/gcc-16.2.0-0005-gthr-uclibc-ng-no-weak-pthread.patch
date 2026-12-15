@@ -1,0 +1,41 @@
+--- a/libgcc/gthr.h	2026-08-07 10:46:10.072750648 +0300
++++ b/libgcc/gthr.h	2026-12-15 19:16:52.000000000 +0300
+@@ -150,6 +150,18 @@
+ #endif
+ #endif
+ 
++#if defined (__UCLIBC__) && defined (__UCLIBC_MAJOR__) \
++    && (__UCLIBC_MAJOR__ > 1 \
++	|| (__UCLIBC_MAJOR__ == 1 \
++	    && (__UCLIBC_MINOR__ > 0 || __UCLIBC_SUBLEVEL__ >= 18)))
++/* uClibc-ng 1.0.18 and later likewise have libpthread merged into libc
++   (libpthread.a is an empty archive).  A weak reference would not pull
++   e.g. pthread_self out of libc.a in a static link, so it would stay 0
++   and be called (PR libstdc++/95989).  */
++#undef GTHREAD_USE_WEAK
++#define GTHREAD_USE_WEAK 0
++#endif
++
+ #ifndef GTHREAD_USE_WEAK
+ #define GTHREAD_USE_WEAK 1
+ #endif
+--- a/libstdc++-v3/config/os/uclibc/os_defines.h	2026-08-07 10:46:10.782558978 +0300
++++ b/libstdc++-v3/config/os/uclibc/os_defines.h	2026-12-15 19:24:38.000000000 +0300
+@@ -38,4 +38,17 @@
+ 
+ #include <features.h>
+ 
++// uClibc-ng 1.0.18 and later have libpthread merged into libc
++// (libpthread.a is an empty archive), as glibc 2.34 does.  The pthread
++// functions must then be referenced directly: a weak reference does not
++// pull e.g. pthread_self out of libc.a in a static link, and calling the
++// resulting null pointer crashes (PR libstdc++/95989).  libgcc's gthr.h has
++// the same test, but its copy in bits/gthr.h cannot see __UCLIBC__.
++#if defined __UCLIBC_MAJOR__ \
++    && (__UCLIBC_MAJOR__ > 1 \
++	|| (__UCLIBC_MAJOR__ == 1 \
++	    && (__UCLIBC_MINOR__ > 0 || __UCLIBC_SUBLEVEL__ >= 18)))
++# define _GLIBCXX_GTHREAD_USE_WEAK 0
++#endif
++
+ #endif

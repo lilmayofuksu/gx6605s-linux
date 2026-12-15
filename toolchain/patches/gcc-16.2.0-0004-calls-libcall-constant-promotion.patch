@@ -1,0 +1,19 @@
+--- a/gcc/calls.cc	2026-08-07 10:46:05.798684229 +0300
++++ b/gcc/calls.cc	2026-12-15 19:59:23.000000000 +0300
+@@ -4439,10 +4439,15 @@
+ 	  val = force_operand (XEXP (slot, 0), NULL_RTX);
+ 	}
+ 
++      /* A CONST_INT has VOIDmode; convert it from the mode the libcall
++	 operand has, or a promotion that zero-extends would treat e.g. a
++	 QImode 255 (const_int -1) as already wide and pass 0xffffffff.  */
++      machine_mode val_mode
++	= GET_MODE (val) != VOIDmode ? GET_MODE (val) : arg.mode;
+       arg.mode = promote_function_mode (NULL_TREE, arg.mode, &unsigned_p,
+ 					NULL_TREE, 0);
+       argvec[count].mode = arg.mode;
+-      argvec[count].value = convert_modes (arg.mode, GET_MODE (val), val,
++      argvec[count].value = convert_modes (arg.mode, val_mode, val,
+ 					   unsigned_p);
+       argvec[count].reg = targetm.calls.function_arg (args_so_far, arg);
+ 

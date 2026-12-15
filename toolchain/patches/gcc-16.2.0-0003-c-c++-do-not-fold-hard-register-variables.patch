@@ -1,0 +1,33 @@
+--- a/gcc/c/c-typeck.cc	2026-08-07 10:46:05.797684214 +0300
++++ b/gcc/c/c-typeck.cc	2026-12-15 19:36:28.000000000 +0300
+@@ -2305,6 +2305,11 @@
+   if (/* Note that DECL_INITIAL isn't valid for a PARM_DECL.  */
+       TREE_CODE (decl) != PARM_DECL
+       && !TREE_THIS_VOLATILE (decl)
++      /* A "register ... asm ("reg")" variable is only guaranteed to be in
++	 its register when it is itself an asm operand; replacing it by its
++	 constant initializer there loses the binding, so the register is
++	 never loaded (e.g. "register T *const p asm ("a2") = &obj;").  */
++      && !(VAR_P (decl) && DECL_HARD_REGISTER (decl))
+       && TREE_READONLY (decl)
+       && DECL_INITIAL (decl) != NULL_TREE
+       && !error_operand_p (DECL_INITIAL (decl))
+--- a/gcc/cp/init.cc	2026-08-07 10:46:06.051688161 +0300
++++ b/gcc/cp/init.cc	2026-12-15 19:36:55.000000000 +0300
+@@ -2569,9 +2569,13 @@
+ 		  bool unshare_p)
+ {
+   while (TREE_CODE (decl) == CONST_DECL
+-	 || decl_constant_var_p (decl)
+-	 || (!strict_p && VAR_P (decl)
+-	     && CP_TYPE_CONST_NON_VOLATILE_P (TREE_TYPE (decl))))
++	 /* A "register ... asm ("reg")" variable must not be replaced by
++	    its initializer: as an asm operand it has to come from its
++	    register, which then would never be loaded.  */
++	 || (!(VAR_P (decl) && DECL_HARD_REGISTER (decl))
++	     && (decl_constant_var_p (decl)
++		 || (!strict_p && VAR_P (decl)
++		     && CP_TYPE_CONST_NON_VOLATILE_P (TREE_TYPE (decl))))))
+     {
+       tree init;
+       /* If DECL is a static data member in a template

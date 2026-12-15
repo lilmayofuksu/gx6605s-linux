@@ -1,0 +1,86 @@
+diff -ruN a/arch/csky/abiv1/alignment.c b/arch/csky/abiv1/alignment.c
+--- a/arch/csky/abiv1/alignment.c	2026-12-15 20:57:32.202989124 +0300
++++ b/arch/csky/abiv1/alignment.c	2026-12-15 20:57:47.919152352 +0300
+@@ -219,6 +219,15 @@
+ 	uint32_t imm    = 0;
+ 	uint32_t addr   = 0;
+ 
++	/*
++	 * Exceptions are entered with interrupts disabled.  Emulating the
++	 * access reads and writes user memory, which may fault and sleep, so
++	 * re-enable them if the trapped context had them on (as
++	 * do_page_fault does).
++	 */
++	if (regs->sr & BIT(6))
++		local_irq_enable();
++
+ 	if (!user_mode(regs))
+ 		goto kernel_area;
+ 
+diff -ruN a/arch/csky/mm/fault.c b/arch/csky/mm/fault.c
+--- a/arch/csky/mm/fault.c	2026-12-15 20:57:32.202989124 +0300
++++ b/arch/csky/mm/fault.c	2026-12-15 20:57:47.919152352 +0300
+@@ -33,21 +33,28 @@
+ }
+ 
+ #ifdef CONFIG_CPU_HAS_LDSTEX
+-static inline void csky_cmpxchg_fixup(struct pt_regs *regs)
++static inline bool csky_cmpxchg_fixup(struct pt_regs *regs)
+ {
+-	return;
++	return false;
+ }
+ #else
+ extern unsigned long csky_cmpxchg_ldw;
+ extern unsigned long csky_cmpxchg_stw;
+-static inline void csky_cmpxchg_fixup(struct pt_regs *regs)
++/*
++ * A fault in the trap 2 (cmpxchg) emulation is an access to user memory on
++ * behalf of user space.  The emulation runs with interrupts disabled only
++ * to be atomic, so the fault must still be handled like a user fault, with
++ * interrupts enabled: handle_mm_fault() may sleep (page allocation, I/O),
++ * and sleeping with interrupts off can hang a uniprocessor system.  Since
++ * other threads may then run, always restart from the load so that the
++ * compare is redone (before, only a TLB-modified fault on the store did).
++ */
++static inline bool csky_cmpxchg_fixup(struct pt_regs *regs)
+ {
+-	if (trap_no(regs) != VEC_TLBMODIFIED)
+-		return;
+-
+ 	if (instruction_pointer(regs) == (unsigned long)&csky_cmpxchg_stw)
+ 		instruction_pointer_set(regs, (unsigned long)&csky_cmpxchg_ldw);
+-	return;
++
++	return instruction_pointer(regs) == (unsigned long)&csky_cmpxchg_ldw;
+ }
+ #endif
+ 
+@@ -201,11 +208,12 @@
+ 	unsigned int flags = FAULT_FLAG_DEFAULT;
+ 	int code = SEGV_MAPERR;
+ 	vm_fault_t fault;
++	bool in_cmpxchg;
+ 
+ 	tsk = current;
+ 	mm = tsk->mm;
+ 
+-	csky_cmpxchg_fixup(regs);
++	in_cmpxchg = csky_cmpxchg_fixup(regs);
+ 
+ 	if (kprobe_page_fault(regs, tsk->thread.trap_no))
+ 		return;
+@@ -224,8 +232,11 @@
+ 		return;
+ 	}
+ 
+-	/* Enable interrupts if they were enabled in the parent context. */
+-	if (likely(regs->sr & BIT(6)))
++	/*
++	 * Enable interrupts if they were enabled in the parent context, or if
++	 * this is the cmpxchg emulation acting for user space (see above).
++	 */
++	if (likely(regs->sr & BIT(6)) || in_cmpxchg)
+ 		local_irq_enable();
+ 
+ 	/*

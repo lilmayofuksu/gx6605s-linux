@@ -19,6 +19,7 @@ boots the kernel and dtb from a USB stick (`bootusb mlr.img mlr.dtb`).
 | DVB front end | `gx6605s-dvb`: internal demod + Airoha AV2018 tuner (`av201x`, from TBS, PLL fix), 13/18 V + 22 kHz LNB control, DiSEqC send, DVB-S/S2 1.8–30 MS/s, real `get_frontend` parameters, sysfs blind scan |
 | Demux | SoC TS demux as `dvb_demux` + `dvr0`: 32 hardware PID slots, whole-TS mode (66 Mbit/s muxes, 0 CC errors), IRQ + NAPI-style polling, more than 32 PIDs by falling back to whole-TS |
 | SAT>IP | Upstream minisatip (C++23) backported to the C-SKY GCC 6.3: HTTP and RTSP, one 4K HEVC channel (26 Mbit/s) at ~54% CPU |
+| Toolchain | GCC 16.2 for ABIV1 (`toolchain/`): C/C++ up to C++26, CK610 instruction scheduling, tail calls, `-fstack-protector`; upstream minisatip builds with it unmodified |
 | Not done | Video/audio decoders, OSD/2D engine, real HDMI modes + audio, DiSEqC receive (not wired on this board) |
 
 ## Layout
@@ -29,7 +30,8 @@ scripts expect.
 | Path | Contents |
 |---|---|
 | `prepare_kernel.sh` | Patched kernel tree from the 6.12.122 tarball: `patches/` in order, the watchdog driver, then `dvb/apply_dvb.sh` |
-| `patches/` | 0001 csky ABIv1 alignment sysctl fix, 0005 csky `renameat` for old C-SKY libcs, 0006 I2C driver; 0002–0004 are debug aids (earlycon, early memtest, cache-config report), applied in the running kernel, skipped with `NODEBUG=1` |
+| `patches/` | 0001 csky ABIv1 alignment sysctl fix, 0005 csky `renameat` for old C-SKY libcs, 0006 I2C driver, 0007–0008 csky ABIv1 `trap 2` (compare-and-swap) and alignment-fault fixes: SIGSEGV instead of an oops on a bad pointer, and faults handled with interrupts on (they could sleep with interrupts off and hang the box; uClibc-ng 1.0.60's atomics hit this all the time); 0002–0004 are debug aids (earlycon, early memtest, cache-config report), applied in the running kernel, skipped with `NODEBUG=1` |
+| `toolchain/` | GCC 16.2 / binutils 2.47 / uClibc-ng 1.0.60 for ABIV1: `build-toolchain.sh` and its patches (see `toolchain/README.md`) |
 | `wdt/`, `dvb/` | Watchdog driver; DVB front end + demux driver, AV2018 tuner, and the box tools `gxfe` (tune/status/blind scan/DiSEqC), `gxts` (dvr0 capture + PID/CC stats), `gxmon` (signal logger), `spin` (leftover-CPU meter) |
 | `gx6605s.dts` | Device tree (compile with `dtc`; the build scripts do not) |
 | `config/` | Kernel `.config` of the running kernel; BusyBox `.config` |
@@ -44,9 +46,11 @@ scripts expect.
 ## Building
 
 Toolchain: NationalChip's C-SKY GCC 6.3 for ABIv1 with uClibc-ng 1.0.29
-("C-SKY Tools V3.10.7", installed as `~/gxtools_ck610`). It is the newest
-ABIv1 compiler; upstream GCC ≥ 9 and LLVM only target ABIv2, and 6.12 is the
-newest LTS that still builds with GCC < 8.
+("C-SKY Tools V3.10.7", installed as `~/gxtools_ck610`); upstream GCC ≥ 9
+and LLVM only target ABIv2, and 6.12 is the newest LTS that still builds with
+GCC < 8. The kernel and the userspace below are still built with it.
+`toolchain/` has a GCC 16 port for ABIv1 (C++26, CK610 scheduling); programs
+built with it need kernel patches 0007 and 0008 if they use threads.
 
 ```sh
 cd ~/mainline && git clone <this repo> src

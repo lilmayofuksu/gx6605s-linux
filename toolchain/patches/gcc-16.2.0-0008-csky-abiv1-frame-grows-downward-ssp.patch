@@ -1,0 +1,103 @@
+C-SKY ABIV1: FRAME_GROWS_DOWNWARD, so that -fstack-protector works
+
+toplev.cc turns -fstack-protector off for targets whose locals grow
+upward.  Let the locals grow down from the soft frame pointer, which now
+points to the top of the local area (the hard frame pointer still points
+to its bottom, so the prologue and epilogue are unchanged), and accept
+any offset from the soft frame and argument pointers before elimination.
+The guard is __stack_chk_guard and __stack_chk_fail comes from libssp.
+
+Small locals now end up closer to sp, within the 0..60 byte load/store
+range: .text of libc.so -2.1%, libstdc++.so -3.6%; speed unchanged.
+
+diff -ruN a/gcc/config/csky/abiv1_csky.cc b/gcc/config/csky/abiv1_csky.cc
+--- a/gcc/config/csky/abiv1_csky.cc	2026-12-16 00:06:51.445372443 +0300
++++ b/gcc/config/csky/abiv1_csky.cc	2026-12-15 23:49:56.000000000 +0300
+@@ -1914,13 +1914,20 @@
+ 
+   layout_csky_frame (&fi);
+ 
+-  /* fp to ap */
+-  above_frame = fi.local_size + fi.pad_local + fi.reg_size + fi.pad_reg;
+-  /* sp to fp */
+-  below_frame = fi.outbound_size + fi.pad_outbound;
++  /* From the top down: the argument pointer, the saved registers (plus
++     padding), the locals and the outgoing arguments.  The locals grow down
++     from the soft frame pointer (FRAME_GROWS_DOWNWARD); the hard frame
++     pointer, when there is one, points to their bottom (the prologue sets
++     it after allocating the locals).  */
++  int regs = fi.reg_size + fi.pad_reg;
++  int locals = fi.local_size + fi.pad_local;
++  int outbound = fi.outbound_size + fi.pad_outbound;
++
++  above_frame = regs + locals;
++  below_frame = outbound;
+ 
+   if (from == ARG_POINTER_REGNUM && to == FRAME_POINTER_REGNUM)
+-    return above_frame;
++    return regs;
+ 
+   if (from == ARG_POINTER_REGNUM && to == STACK_POINTER_REGNUM)
+     return above_frame + below_frame;
+@@ -1929,10 +1936,10 @@
+     return above_frame;
+ 
+   if (from == FRAME_POINTER_REGNUM && to == STACK_POINTER_REGNUM)
+-    return below_frame;
++    return locals + outbound;
+ 
+   if (from == FRAME_POINTER_REGNUM && to == HARD_FRAME_POINTER_REGNUM)
+-    return 0;
++    return locals;
+ 
+   gcc_unreachable ();
+ }
+@@ -2533,9 +2540,9 @@
+   if (flag_strict_volatile_bitfields < 0)
+     flag_strict_volatile_bitfields = 1;
+ 
+-  /* The GCC 6 port silently turned -fstack-protector* off here.  Not
+-     needed: toplev.cc already disables it (with a warning) because
+-     FRAME_GROWS_DOWNWARD is 0.  */
++  /* The GCC 6 port silently turned -fstack-protector* off here.  It works
++     now (FRAME_GROWS_DOWNWARD; guard in __stack_chk_guard, __stack_chk_fail
++     from libssp).  */
+ 
+   /* Scheduling (abiv1_ck610.md): measured on the CK610, scheduling before
+      register allocation pays off (CoreMark +19%, zlib/lz4 +6..32% over no
+@@ -2989,6 +2996,17 @@
+   if (addr.index)
+     return false;
+ 
++  /* The soft frame and argument pointers are eliminated into sp or the
++     hard frame pointer plus a positive offset, but locals sit at negative
++     offsets from the soft frame pointer.  Accept any offset here and let
++     the register allocator fix up addresses that end up out of range after
++     elimination.  */
++  if (addr.disp && CONST_INT_P (addr.disp)
++      && (REGNO (addr.base) == FRAME_POINTER_REGNUM
++          || REGNO (addr.base) == ARG_POINTER_REGNUM)
++      && IN_RANGE (INTVAL (addr.disp), -65536, 65536))
++    return true;
++
+   if (addr.disp && !csky_legitimate_disp_p (mode, addr.disp))        /* verify disp operand */
+     return false;
+ 
+diff -ruN a/gcc/config/csky/abiv1_csky.h b/gcc/config/csky/abiv1_csky.h
+--- a/gcc/config/csky/abiv1_csky.h	2026-12-16 00:06:51.445372443 +0300
++++ b/gcc/config/csky/abiv1_csky.h	2026-12-15 23:49:56.000000000 +0300
+@@ -632,9 +632,11 @@
+    makes the stack pointer a smaller address.  */
+ #define STACK_GROWS_DOWNWARD 1
+ 
+-/* Define this to nonzero if the address of local variable slots
+-   are negative offsets frome the frame pointer. */
+-#define FRAME_GROWS_DOWNWARD 0
++/* Locals are at negative offsets from the (soft) frame pointer, which
++   points to the top of the local area; see csky_initial_elimination_offset.
++   GCC requires this for -fstack-protector: the guard and character arrays
++   are then placed above the other locals, next to the saved registers.  */
++#define FRAME_GROWS_DOWNWARD 1
+ 
+ /* If defined, the maximum amount of space required for outgoing arguments
+    will be computed and placed into the variable

@@ -1,0 +1,49 @@
+--- a/gcc/gcse.cc	2026-08-07 10:46:06.190690321 +0300
++++ b/gcc/gcse.cc	2026-12-15 18:43:24.000000000 +0300
+@@ -1802,7 +1802,9 @@
+   basic_block bb;
+ 
+   auto_sbitmap prune_exprs (expr_hash_table.n_elems);
++  auto_sbitmap trap_exprs (expr_hash_table.n_elems);
+   bitmap_clear (prune_exprs);
++  bitmap_clear (trap_exprs);
+   for (ui = 0; ui < expr_hash_table.size; ui++)
+     {
+       for (expr = expr_hash_table.table[ui]; expr; expr = expr->next_same_hash)
+@@ -1811,6 +1813,7 @@
+ 	  if (may_trap_p (expr->expr))
+ 	    {
+ 	      bitmap_set_bit (prune_exprs, expr->bitmap_index);
++	      bitmap_set_bit (trap_exprs, expr->bitmap_index);
+ 	      continue;
+ 	    }
+ 
+@@ -1884,6 +1887,28 @@
+ 				transp[bb->index], prune_exprs);
+ 	    break;
+ 	  }
++
++      /* A call that may not return (it may call exit, longjmp or loop
++	 forever) is not an edge in the CFG, so LCM would consider a
++	 trapping expression after it anticipatable before it and move it
++	 above the call, making the program trap where it would not have
++	 (PR rtl-optimization/38819, e.g. an integer division by zero hoisted
++	 out of a loop above a call to exit).  Like loop-invariant.cc, treat
++	 every call that is not a non-looping const/pure call as possibly
++	 not returning, and make trapping expressions neither anticipatable
++	 nor transparent in its block.  */
++      rtx_insn *insn;
++      FOR_BB_INSNS (bb, insn)
++	if (CALL_P (insn)
++	    && (RTL_LOOPING_CONST_OR_PURE_CALL_P (insn)
++		|| !RTL_CONST_OR_PURE_CALL_P (insn)))
++	  {
++	    bitmap_and_compl (antloc[bb->index],
++				antloc[bb->index], trap_exprs);
++	    bitmap_and_compl (transp[bb->index],
++				transp[bb->index], trap_exprs);
++	    break;
++	  }
+     }
+ }
+ 

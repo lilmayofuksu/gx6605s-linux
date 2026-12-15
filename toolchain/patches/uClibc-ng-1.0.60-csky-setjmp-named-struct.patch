@@ -1,0 +1,11 @@
+--- a/libc/sysdeps/linux/csky/bits/setjmp.h	2026-12-15 18:44:02.820385181 +0300
++++ b/libc/sysdeps/linux/csky/bits/setjmp.h	2026-12-15 18:44:02.812385010 +0300
+@@ -12,7 +12,7 @@
+ # error "Never include <bits/setjmp.h> directly; use <setjmp.h> instead."
+ #endif
+ 
+-typedef struct
++typedef struct __csky_jmp_buf_tag /* named: C++ modules need a linkage name */
+ {
+   unsigned long __sp; /* the return stack address */
+   unsigned long __pc; /* pc: r15, return address */

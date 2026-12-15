@@ -1,0 +1,1496 @@
+C-SKY ABIV1: CK610 pipeline description, sibling calls, and fixes found on the way
+
+* abiv1_ck610.md: new DFA scheduling description, measured on a GX6605S
+  (dual issue, load/mult latencies, compare-branch pairing); issue rate 2.
+  Pre-RA scheduling uses -fsched-pressure with the model algorithm.
+* type attribute on every insn; bypass guards for load-to-address and
+  compare-to-branch.
+* divs/divu and xtrb clobber r1 (the assembler expands them through r1).
+* Sibling calls: sibcall/sibcall_value(_struct) patterns, sibcall_epilogue,
+  SIBCALL_REGS (r2-r7) for indirect/PIC targets loaded from the GOT,
+  csky_function_ok_for_sibcall.
+* Epilogue: scheduling barrier before the frame is freed.
+* Use cfun->stdarg instead of a flag the epilogue cleared (wrong frame
+  layout for a later epilogue and for debug info in varargs functions).
+* call_value expander tested operands[0] instead of operands[1].
+* -falign-loops/-jumps/-labels: pad code with nops (gas fills with bkpt).
+* __read_tp calls clobber r1 (lazy PLT resolver); prologue barrier after
+  the varargs register saves (sp- vs fp-based frame accesses); CFI for
+  stack adjustments through r1 described by REG_FRAME_RELATED_EXPR;
+  sibcalls to weak symbols use jmpi (gas resolves jbr locally).
+
+diff -ruN a/gcc/config/csky/abiv1_ck610.md b/gcc/config/csky/abiv1_ck610.md
+--- a/gcc/config/csky/abiv1_ck610.md	1970-01-01 02:00:00.000000000 +0200
++++ b/gcc/config/csky/abiv1_ck610.md	2026-12-15 21:58:15.000000000 +0300
+@@ -0,0 +1,120 @@
++;; Scheduling description for the C-SKY CK610 (ABIV1).
++;; Copyright (C) 2026 Free Software Foundation, Inc.
++;;
++;; This file is part of GCC.
++;;
++;; GCC is free software; you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation; either version 3, or (at your option)
++;; any later version.
++;;
++;; GCC is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++;;
++;; You should have received a copy of the GNU General Public License
++;; along with GCC; see the file COPYING3.  If not see
++;; <http://www.gnu.org/licenses/>.
++
++;; Measured with microbenchmarks on a NationalChip GX6605S (CK610, 594 MHz):
++;;
++;; - The core issues in order, up to two instructions per cycle.  Two
++;;   independent ALU instructions pair; a load, store, multiply, divide or
++;;   branch pairs only as the second instruction after an ALU one, and
++;;   nothing issues after it in the same cycle.  One memory access per cycle.
++;; - ALU results can be used in the next cycle.  A compare's condition bit
++;;   can be used by a branch, mvc or movt in the same cycle.
++;; - Loads (and lrw): the result reaches an ALU instruction after 2 cycles
++;;   and the address of another load or store after 3.
++;; - mult: 3 cycles to another mult, 2 to an ALU instruction; at most one
++;;   every 1.5 cycles.  divs/divu use the same unit and take 7-38 cycles
++;;   depending on the size of the quotient; independent instructions keep
++;;   issuing meanwhile.
++;; - A taken branch costs 2 cycles.
++;;
++;; The decoder's pairing also depends on instruction alignment, which the
++;; scheduler cannot see; this is a model of the common case.
++
++(define_automaton "ck610")
++
++;; Issue slots, the load/store unit and the multiply/divide unit.
++(define_cpu_unit "ck610_s0,ck610_s1" "ck610")
++(define_cpu_unit "ck610_lsu" "ck610")
++(define_cpu_unit "ck610_md" "ck610")
++
++;; In-order issue: once slot 1 is taken nothing more issues this cycle.
++(absence_set "ck610_s0" "ck610_s1")
++
++(define_insn_reservation "ck610_alu" 1
++  (eq_attr "type" "alu")
++  "ck610_s0|ck610_s1")
++
++(define_insn_reservation "ck610_cmp" 1
++  (eq_attr "type" "cmp")
++  "ck610_s0|ck610_s1")
++
++;; Two dependent instructions.
++(define_insn_reservation "ck610_alu2" 2
++  (eq_attr "type" "alu2")
++  "ck610_s0|ck610_s1,ck610_s0|ck610_s1")
++
++(define_insn_reservation "ck610_multi" 3
++  (eq_attr "type" "multi")
++  "ck610_s0|ck610_s1,ck610_s0,ck610_s0")
++
++(define_insn_reservation "ck610_load" 2
++  (eq_attr "type" "load")
++  "ck610_s1+ck610_lsu")
++
++(define_insn_reservation "ck610_load2" 3
++  (eq_attr "type" "load2")
++  "ck610_s1+ck610_lsu,ck610_s1+ck610_lsu")
++
++(define_insn_reservation "ck610_loadm" 4
++  (eq_attr "type" "loadm")
++  "(ck610_s1+ck610_lsu)*4")
++
++(define_insn_reservation "ck610_store" 1
++  (eq_attr "type" "store")
++  "ck610_s1+ck610_lsu")
++
++(define_insn_reservation "ck610_store2" 1
++  (eq_attr "type" "store2")
++  "ck610_s1+ck610_lsu,ck610_s1+ck610_lsu")
++
++(define_insn_reservation "ck610_storem" 1
++  (eq_attr "type" "storem")
++  "(ck610_s1+ck610_lsu)*4")
++
++(define_insn_reservation "ck610_mult" 3
++  (eq_attr "type" "mult")
++  "ck610_s1+ck610_md,ck610_md")
++
++(define_insn_reservation "ck610_div" 20
++  (eq_attr "type" "div")
++  "ck610_s1+ck610_md,ck610_md*18")
++
++(define_insn_reservation "ck610_branch" 1
++  (eq_attr "type" "branch,call")
++  "ck610_s1")
++
++(define_insn_reservation "ck610_fpu" 4
++  (eq_attr "type" "fpu")
++  "ck610_s0")
++
++(define_insn_reservation "ck610_nop" 0
++  (eq_attr "type" "nop")
++  "nothing")
++
++;; A load result used as an address takes one cycle more.
++(define_bypass 3 "ck610_load,ck610_load2,ck610_loadm"
++                 "ck610_load,ck610_load2,ck610_loadm,ck610_store,ck610_store2,ck610_storem"
++                 "csky_mem_address_bypass_p")
++
++;; The condition bit set by a compare can be used in the same cycle.
++(define_bypass 0 "ck610_cmp" "ck610_branch,ck610_alu,ck610_alu2"
++                 "csky_cc_bypass_p")
++
++;; A multiply result reaches the ALU after 2 cycles.
++(define_bypass 2 "ck610_mult" "ck610_alu,ck610_cmp,ck610_alu2")
+diff -ruN a/gcc/config/csky/abiv1_constraints.md b/gcc/config/csky/abiv1_constraints.md
+--- a/gcc/config/csky/abiv1_constraints.md	2026-12-15 22:57:04.189230095 +0300
++++ b/gcc/config/csky/abiv1_constraints.md	2026-12-15 21:57:32.000000000 +0300
+@@ -24,6 +24,9 @@
+ 
+ (define_register_constraint "c" "C_REGS" "C")
+ 
++(define_register_constraint "Us" "SIBCALL_REGS"
++  "r2 - r7, the argument registers: a sibling call's address.")
++
+ (define_register_constraint "y" "HILO_REGS" "HI & LO")
+ 
+ (define_register_constraint "l" "LO_REGS" "LO")
+diff -ruN a/gcc/config/csky/abiv1_csky.cc b/gcc/config/csky/abiv1_csky.cc
+--- a/gcc/config/csky/abiv1_csky.cc	2026-12-15 22:57:04.193230182 +0300
++++ b/gcc/config/csky/abiv1_csky.cc	2026-12-15 23:10:05.000000000 +0300
+@@ -52,6 +52,7 @@
+ #include "dumpfile.h"
+ #include "libfuncs.h"
+ #include "opts.h"
++#include "sched-int.h"
+ 
+ /* This file should be included last.  */
+ #include "target-def.h"
+@@ -186,6 +187,8 @@
+ static bool csky_hard_regno_mode_ok (unsigned int, machine_mode);
+ static bool csky_modes_tieable_p (machine_mode, machine_mode);
+ static HOST_WIDE_INT csky_constant_alignment (const_tree, HOST_WIDE_INT);
++static int csky_sched_issue_rate (void);
++static bool csky_function_ok_for_sibcall (tree, tree);
+ static machine_mode csky_promote_function_mode (const_tree, machine_mode,
+                                                 int *, const_tree, int);
+ 
+@@ -337,6 +340,12 @@
+ #undef TARGET_INIT_LIBFUNCS
+ #define TARGET_INIT_LIBFUNCS csky_init_libfuncs
+ 
++#undef  TARGET_SCHED_ISSUE_RATE
++#define TARGET_SCHED_ISSUE_RATE csky_sched_issue_rate
++
++#undef  TARGET_FUNCTION_OK_FOR_SIBCALL
++#define TARGET_FUNCTION_OK_FOR_SIBCALL csky_function_ok_for_sibcall
++
+ struct gcc_target targetm = TARGET_INITIALIZER;
+ 
+ 
+@@ -352,6 +361,25 @@
+   return BRANCH_COST (optimize_function_for_speed_p (cfun), false) >= 2;
+ }
+ 
++/* Set while expanding an epilogue until the frame starts to be freed;
++   see csky_free_frame_barrier.  */
++static bool csky_epilogue_barrier_pending;
++
++/* Called before an epilogue instruction that moves the stack pointer up
++   (freeing frame memory): the first time, emit a scheduling barrier so
++   that no access to the frame is moved after it.  Register restores from
++   the frame may still be interleaved with the function body.  */
++
++static void
++csky_free_frame_barrier (void)
++{
++  if (csky_epilogue_barrier_pending)
++    {
++      emit_insn (gen_blockage ());
++      csky_epilogue_barrier_pending = false;
++    }
++}
++
+ /* Adjust the stack and return the number of bytes taken to do it.  */
+ static int
+ output_stack_adjust_for_nested (int direction, int size)
+@@ -370,6 +398,9 @@
+ static void
+ output_stack_adjust (int direction, int size)
+ {
++  if (direction > 0 && size)
++    csky_free_frame_barrier ();
++
+   size = output_stack_adjust_for_nested(direction, size);
+ 
+   if (size)
+@@ -380,8 +411,7 @@
+       if (size > 32)
+         {
+           rtx nval = gen_rtx_REG (SImode, 1);
+-          insn = emit_insn (gen_movsi (nval, val));
+-          RTX_FRAME_RELATED_P (insn) = 1;
++          emit_insn (gen_movsi (nval, val));
+           val = nval;
+         }
+ 
+@@ -392,6 +422,15 @@
+ 
+       insn = emit_insn (insn);
+       RTX_FRAME_RELATED_P (insn) = 1;
++      /* Describe the adjustment by its constant, so that the CFI does not
++         depend on the r1 load staying in front of it (the scheduler may
++         move that load across other frame-related insns).  */
++      if (size > 32)
++        add_reg_note (insn, REG_FRAME_RELATED_EXPR,
++                      gen_rtx_SET (stack_pointer_rtx,
++                                   plus_constant (Pmode, stack_pointer_rtx,
++                                                  direction > 0
++                                                  ? size : -size)));
+     }
+ }
+ 
+@@ -892,7 +931,8 @@
+                          reg_class_t from, reg_class_t to)
+ {
+ #define GR_REG_CLASS_P(CLASS) \
+-  ((CLASS) == GENERAL_REGS || (CLASS) == RWCPCR_REGS || (CLASS) == LRW_REGS)
++  ((CLASS) == GENERAL_REGS || (CLASS) == RWCPCR_REGS || (CLASS) == LRW_REGS \
++   || (CLASS) == SIBCALL_REGS)
+ 
+ #define HILO_REG_CLASS_P(CLASS) \
+   ((CLASS) == HI_REGS || (CLASS) == LO_REGS || (CLASS) == HILO_REGS)
+@@ -1637,7 +1677,6 @@
+ 
+ /* Set by TARGET_SETUP_INCOMING_VARARGS to indicate to prolog that this is
+    for a varargs function.  */
+-static int current_function_anonymous_args;
+ 
+ #define        STACK_BYTES (STACK_BOUNDARY/BITS_PER_UNIT)
+ #define        STORE_REACH (64)        /* Maximum displace of word store + 4.  */
+@@ -1662,7 +1701,7 @@
+   nbytes = crtl->args.pretend_args_size;
+ 
+   /* Determine how much space for spilled anonymous args (e.g., stdarg).  */
+-  if (current_function_anonymous_args)
++  if (cfun->stdarg)
+     nbytes += (NPARM_REGS - number_of_regs_before_varargs) * UNITS_PER_WORD;
+ 
+   infp->arg_size = nbytes;
+@@ -1938,8 +1977,6 @@
+       type = arg.type;
+     }
+ 
+-  current_function_anonymous_args = 1;
+-
+   /* We need to know how many argument registers are used before
+      the varargs start, so that we can push the remaining argument
+      registers during the prologue.  */
+@@ -2028,6 +2065,13 @@
+                              gen_rtx_REG (SImode, rn)));
+           RTX_FRAME_RELATED_P (insn) = 1;
+         }
++
++      /* va_arg reads this area through the argument pointer, which is
++         eliminated to the hard frame pointer when there is one.  Alias
++         analysis treats sp- and fp-based frame accesses as independent
++         (RTL has to use one base per frame area), so keep the scheduler
++         from moving the body's loads above these sp-based stores.  */
++      emit_insn (gen_blockage ());
+     }
+ 
+   /* Do we need another stack adjustment before we do the register saves?  */
+@@ -2171,10 +2215,13 @@
+     current_function_static_stack_size = space_allocated;
+ }
+ 
+-/* Emit RTL sequence for function epilogue. */
++/* Emit RTL sequence for function epilogue.  SIBCALL_P is true for the
++   epilogue in front of a sibling call: then the argument registers hold
++   the callee's arguments (and possibly its address) and must be left
++   alone.  */
+ 
+ void
+-csky_expand_epilog (void)
++csky_expand_epilog (bool sibcall_p)
+ {
+   struct csky_frame fi;
+   int i;
+@@ -2189,9 +2236,14 @@
+   if (csky_naked_function_p ())
+     return;
+ 
++  /* Nothing that accesses the frame may be scheduled after the stack
++     pointer has been moved past it.  */
++  csky_epilogue_barrier_pending = true;
++
+   /* If we had a frame pointer, restore the sp from that.  */
+   if (frame_pointer_needed)
+     {
++      csky_free_frame_barrier ();
+       insn =
+         emit_insn (gen_movsi (stack_pointer_rtx, hard_frame_pointer_rtx));
+       RTX_FRAME_RELATED_P (insn) = 1;
+@@ -2219,14 +2271,16 @@
+   if (TARGET_PRELOAD_PROTECT && (fi.reg_size <= 16))
+     {
+       /* Add ld r6, sp+offset+16 to prevent hardware from enabling
+-         preload function.  */
++         preload function.  In front of a sibling call r6 may hold an
++         argument; load into r1 instead, which never does.  */
++      rtx scratch = gen_rtx_REG (SImode, sibcall_p ? 1 : 6);
+       emit_insn (gen_movsi
+-                 (gen_rtx_REG (SImode, 6),
++                 (scratch,
+                   gen_rtx_MEM (SImode,
+                                plus_constant (Pmode,
+                                               stack_pointer_rtx,
+                                               offs + 16))));
+-      emit_insn (gen_prologue_use(gen_rtx_REG (SImode, 6)));
++      emit_insn (gen_prologue_use (scratch));
+     }
+ 
+   for (i = 15; i >= 0; i--)
+@@ -2292,11 +2346,16 @@
+         }
+       else if (fi.reg_mask & (1 << i))
+         {
+-          emit_insn (gen_movsi
+-                     (gen_rtx_REG (SImode, i),
+-                      gen_rtx_MEM (SImode,
+-                                   plus_constant (Pmode, stack_pointer_rtx,
+-                                                  offs))));
++          /* Argument registers are only saved for __builtin_eh_return
++             (EH_RETURN_DATA_REGNO); a sibling call passes its arguments in
++             them.  (Not all call-clobbered or fixed registers: gb is fixed
++             under -fPIC but must be restored.)  */
++          if (!(sibcall_p && FUNCTION_ARG_REGNO_P (i)))
++            emit_insn (gen_movsi
++                       (gen_rtx_REG (SImode, i),
++                        gen_rtx_MEM (SImode,
++                                     plus_constant (Pmode, stack_pointer_rtx,
++                                                    offs))));
+           offs += 4;
+         }
+     }
+@@ -2306,12 +2365,16 @@
+   while (growth >= 0)
+     output_stack_adjust (1, fi.growth[growth--]);
+ 
+-  /* adjust sp by offset */
+-  if (crtl->calls_eh_return)
+-    emit_insn (gen_addsi3 (stack_pointer_rtx, stack_pointer_rtx,
+-                           EH_RETURN_STACKADJ_RTX));
++  /* adjust sp by offset (not on the sibling call path, which does not
++     return through the exception handler) */
++  if (crtl->calls_eh_return && !sibcall_p)
++    {
++      csky_free_frame_barrier ();
++      emit_insn (gen_addsi3 (stack_pointer_rtx, stack_pointer_rtx,
++                             EH_RETURN_STACKADJ_RTX));
++    }
++  csky_epilogue_barrier_pending = false;
+ 
+-  current_function_anonymous_args = 0;
+ }
+ 
+ 
+@@ -2470,9 +2533,18 @@
+   if (flag_strict_volatile_bitfields < 0)
+     flag_strict_volatile_bitfields = 1;
+ 
+-  /* The GCC 6 port silently turned -fstack-protector* off here; the generic
+-     stack protector (guard in __stack_chk_guard, libssp's __stack_chk_fail)
+-     works for this target, so leave it alone.  */
++  /* The GCC 6 port silently turned -fstack-protector* off here.  Not
++     needed: toplev.cc already disables it (with a warning) because
++     FRAME_GROWS_DOWNWARD is 0.  */
++
++  /* Scheduling (abiv1_ck610.md): measured on the CK610, scheduling before
++     register allocation pays off (CoreMark +19%, zlib/lz4 +6..32% over no
++     scheduling) only with register-pressure-aware scheduling using the
++     model algorithm; plain -fschedule-insns spills on 13 registers.  */
++  if (!OPTION_SET_P (flag_sched_pressure))
++    flag_sched_pressure = 1;
++  SET_OPTION_IF_UNSET (&global_options, &global_options_set,
++                       param_sched_pressure_algorithm, SCHED_PRESSURE_MODEL);
+ }
+ 
+ 
+@@ -3569,6 +3641,171 @@
+ /* Implement TARGET_HARD_REGNO_NREGS.
+    On the CSKY regs are UNITS_PER_WORD bits wide.  */
+ 
++/* Implement TARGET_SCHED_ISSUE_RATE.  The CK610 issues up to two
++   instructions per cycle (see abiv1_ck610.md).  */
++
++static int
++csky_sched_issue_rate (void)
++{
++  return 2;
++}
++
++/* Pipeline class of a move of the constant SRC into a register: one
++   instruction (movi, bgeni, bmaski), two (output_inline_const) or a
++   literal pool load (lrw).  */
++
++int
++csky_move_const_type (rtx src)
++{
++  HOST_WIDE_INT v, x, y;
++
++  if (CONST_INT_P (src))
++    v = INTVAL (src);
++  else if (CONST_DOUBLE_P (src) && GET_MODE (src) == SFmode)
++    {
++      long l;
++      REAL_VALUE_TO_TARGET_SINGLE (*CONST_DOUBLE_REAL_VALUE (src), l);
++      v = l;
++    }
++  else
++    return TYPE_LOAD;
++
++  if (CONST_OK_FOR_I (v) || CONST_OK_FOR_M (v) || CONST_OK_FOR_N (v))
++    return TYPE_ALU;
++  if (try_constant_tricks (v, &x, &y))
++    return TYPE_ALU2;
++  return TYPE_LOAD;
++}
++
++/* Return true if INSN sets a register (other than the condition bit if
++   SKIP_CC) that X mentions.  */
++
++static bool
++csky_sets_reg_mentioned_p (rtx_insn *insn, rtx x, bool skip_cc)
++{
++  rtx pat = PATTERN (insn);
++  int n = GET_CODE (pat) == PARALLEL ? XVECLEN (pat, 0) : 1;
++
++  for (int i = 0; i < n; i++)
++    {
++      rtx set = GET_CODE (pat) == PARALLEL ? XVECEXP (pat, 0, i) : pat;
++      if (GET_CODE (set) != SET)
++        continue;
++      rtx dest = SET_DEST (set);
++      if (GET_CODE (dest) == SUBREG)
++        dest = SUBREG_REG (dest);
++      if (!REG_P (dest) || (skip_cc && REGNO (dest) == CC_REGNUM))
++        continue;
++      if (reg_overlap_mentioned_p (dest, x))
++        return true;
++    }
++  return false;
++}
++
++/* Bypass guard (abiv1_ck610.md): true if a register loaded by OUT_INSN is
++   used in a memory address of IN_INSN.  */
++
++bool
++csky_mem_address_bypass_p (rtx_insn *out_insn, rtx_insn *in_insn)
++{
++  subrtx_iterator::array_type array;
++
++  FOR_EACH_SUBRTX (iter, array, PATTERN (in_insn), NONCONST)
++    if (MEM_P (*iter)
++        && csky_sets_reg_mentioned_p (out_insn, XEXP (*iter, 0), false))
++      return true;
++  return false;
++}
++
++/* Bypass guard (abiv1_ck610.md): true if IN_INSN depends on OUT_INSN only
++   through the condition bit.  */
++
++bool
++csky_cc_bypass_p (rtx_insn *out_insn, rtx_insn *in_insn)
++{
++  return !csky_sets_reg_mentioned_p (out_insn, PATTERN (in_insn), true);
++}
++
++/* Output a sibling call to operand INDEX of OPERANDS.  gas resolves
++   "jbr sym" to a symbol defined earlier in the same section without a
++   relocation, which is wrong for a weak symbol (or anything else that
++   might be overridden at link time); "jmpi sym" always jumps through a
++   relocated literal.  */
++
++const char *
++csky_output_sibcall (rtx *operands, int index)
++{
++  static char buf[16];
++  rtx addr = operands[index];
++
++  if (REG_P (addr))
++    sprintf (buf, "jmp\t%%%d", index);
++  else if (GET_CODE (addr) == SYMBOL_REF
++           && SYMBOL_REF_LOCAL_P (addr) && !SYMBOL_REF_WEAK (addr))
++    sprintf (buf, "jbr\t%%%d", index);
++  else
++    sprintf (buf, "jmpi\t%%%d", index);
++  return buf;
++}
++
++/* Upper bound on the number of argument registers the call EXP uses.  */
++
++static int
++csky_call_arg_regs (tree exp)
++{
++  CUMULATIVE_ARGS cum = 0;
++  call_expr_arg_iterator iter;
++  tree arg;
++
++  FOR_EACH_CALL_EXPR_ARG (arg, iter, exp)
++    {
++      tree type = TREE_TYPE (arg);
++      int parts = 1;
++
++      if (type == error_mark_node)
++        return NPARM_REGS;
++      /* TARGET_SPLIT_COMPLEX_ARG: passed as two separate parts.  */
++      if (TREE_CODE (type) == COMPLEX_TYPE)
++        {
++          type = TREE_TYPE (type);
++          parts = 2;
++        }
++      for (int p = 0; p < parts; p++)
++        {
++          function_arg_info info (type, /*named=*/true);
++          apply_pass_by_reference_rules (&cum, info);
++          cum = ROUND_REG (cum, info.mode)
++                + csky_num_arg_regs (info.mode, info.type);
++        }
++      if (cum >= NPARM_REGS)
++        return NPARM_REGS;
++    }
++  return cum;
++}
++
++/* Implement TARGET_FUNCTION_OK_FOR_SIBCALL.  */
++
++static bool
++csky_function_ok_for_sibcall (tree decl, tree exp)
++{
++  /* A naked function has no epilogue of ours.  */
++  if (csky_naked_function_p ())
++    return false;
++
++  /* The static chain is passed in r1, which the epilogue may use as a
++     temporary.  */
++  if (CALL_EXPR_STATIC_CHAIN (exp))
++    return false;
++
++  /* Indirect calls, and all calls in PIC code (through the GOT), jump via
++     an argument register that the call does not use.  */
++  if ((decl == NULL_TREE || flag_pic)
++      && csky_call_arg_regs (exp) >= NPARM_REGS)
++    return false;
++
++  return true;
++}
++
+ static unsigned int
+ csky_hard_regno_nregs (unsigned int regno ATTRIBUTE_UNUSED, machine_mode mode)
+ {
+diff -ruN a/gcc/config/csky/abiv1_csky.h b/gcc/config/csky/abiv1_csky.h
+--- a/gcc/config/csky/abiv1_csky.h	2026-12-15 22:57:04.193230182 +0300
++++ b/gcc/config/csky/abiv1_csky.h	2026-12-15 22:22:46.000000000 +0300
+@@ -523,6 +523,7 @@
+ enum reg_class
+ {
+   NO_REGS,
++  SIBCALL_REGS,
+   RWCPCR_REGS,
+   LRW_REGS,
+   GENERAL_REGS,
+@@ -543,6 +544,7 @@
+ #define REG_CLASS_NAMES     \
+ {                           \
+   "NO_REGS",                \
++  "SIBCALL_REGS",           \
+   "RWCPCR_REGS",            \
+   "LRW_REGS",               \
+   "GENERAL_REGS",           \
+@@ -562,6 +564,7 @@
+ #define REG_CLASS_CONTENTS                                        \
+ {                                                                 \
+   {0x00000000, 0x00000000, 0x00000000 },  /* NO_REGS           */ \
++  {0x000000FC, 0x00000000, 0x00000000 },  /* SIBCALL_REGS      */ \
+   {0x000000FF, 0x00000000, 0x00000000 },  /* RWCPCR_REGS       */ \
+   {0x00007FFE, 0x00000000, 0x00000000 },  /* LRW_REGS          */ \
+   {0xFFFFFFFF, 0x00000005, 0x00000000 },  /* GENERAL_REGS      */ \
+@@ -849,6 +852,12 @@
+   if ((LOG) != 0)                             \
+     fprintf (FILE, "\t.align\t%d\n", LOG)
+ 
++/* Alignment inside code (-falign-labels/-loops/-jumps) must be padded with
++   nops (mov r0, r0): gas fills .align in code with zeros, which is bkpt.  */
++#define ASM_OUTPUT_ALIGN_WITH_NOP(FILE,LOG)   \
++  if ((LOG) != 0)                             \
++    fprintf (FILE, "\t.p2alignw\t%d, 0x1200\n", LOG)
++
+ /* Globalizing directive for a label.  */
+ #define GLOBAL_ASM_OP "\t.global\t"
+ 
+diff -ruN a/gcc/config/csky/abiv1_csky.md b/gcc/config/csky/abiv1_csky.md
+--- a/gcc/config/csky/abiv1_csky.md	2026-12-15 22:57:04.193230182 +0300
++++ b/gcc/config/csky/abiv1_csky.md	2026-12-15 23:09:00.000000000 +0300
+@@ -53,6 +53,18 @@
+ 
+ (define_attr "length" "" (const_int 2))
+ 
++;; Instruction classes for the pipeline description (abiv1_ck610.md).
++;; alu    single ALU instruction           alu2   two dependent ALU instructions
++;; cmp    sets the condition bit           multi  longer sequence
++;; load   ld.[bhw], lrw                    load2  two loads (DImode)
++;; loadm  ldm                              store/store2/storem  likewise
++;; mult   mult (and DSP multiplies)        div    divs/divu
++;; branch jumps, branches, rts             call   jsr/jbsr/bsr
++;; fpu    FPU instruction                  nop    emits no instruction
++(define_attr "type"
++  "alu,alu2,cmp,multi,load,load2,loadm,store,store2,storem,mult,div,branch,call,fpu,nop"
++  (const_string "alu"))
++
+ ;; -------------------------------------------------------------------------
+ ;; Unspecs
+ ;; -------------------------------------------------------------------------
+@@ -75,6 +87,7 @@
+ (define_c_enum "unspec_volatile" [
+   VUNSPEC_EH_RETURN
+   UNSPEC_PROLOGUE_USE
++  VUNSPEC_BLOCKAGE
+ ])
+ 
+ ;; -------------------------------------------------------------------------
+@@ -98,7 +111,7 @@
+                  (const_int 0)))]
+   ""
+   "btsti\t%0, %1"
+-  )
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn "*csky_tst_t"
+   [(set (reg:CC CC_REGNUM)
+@@ -107,7 +120,7 @@
+                  (const_int 0)))]
+   ""
+   "tst\t%0, %1"
+-  )
++  [(set_attr "type" "cmp")])
+ 
+ ;; -------------------------------------------------------------------------
+ ;; SImode signed integer comparisons
+@@ -121,7 +134,8 @@
+    (set (match_dup 0)
+         (plus:SI (match_dup 0) (const_int -1)))]
+   ""
+-  "decne\t%0")
++  "decne\t%0"
++  [(set_attr "type" "cmp")])
+ 
+ ;; The combiner seems to prefer the following to the former.
+ ;;
+@@ -132,7 +146,8 @@
+    (set (match_dup 0)
+         (plus:SI (match_dup 0) (const_int -1)))]
+   ""
+-  "decne\t%0")
++  "decne\t%0"
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn "cmpnesi_t"
+   [(set (reg:CC CC_REGNUM)
+@@ -141,14 +156,16 @@
+   ""
+   "@
+   cmpne\t%0, %1
+-  cmpnei\t%0, %1")
++  cmpnei\t%0, %1"
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn "cmpgtsi_t"
+   [(set (reg:CC CC_REGNUM)
+         (gt:CC (match_operand:SI 0 "csky_arith_reg_operand" "r")
+                (match_operand:SI 1 "csky_arith_reg_operand" "r")))]
+   ""
+-  "cmplt\t%1, %0")
++  "cmplt\t%1, %0"
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn ""
+   [(set (reg:CC CC_REGNUM)
+@@ -158,7 +175,8 @@
+    (set (match_dup 0)
+         (plus:SI (match_dup 0) (const_int -1)))]
+   ""
+-  "decgt\t%0")
++  "decgt\t%0"
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn "cmpltsi_t"
+   [(set (reg:CC CC_REGNUM)
+@@ -167,7 +185,8 @@
+   ""
+   "@
+   cmplt\t%0, %1
+-  cmplti\t%0, %1")
++  cmplti\t%0, %1"
++  [(set_attr "type" "cmp")])
+ 
+ ; covers cmplti x,0
+ (define_insn ""
+@@ -175,7 +194,8 @@
+         (lt:CC (match_operand:SI 0 "csky_arith_reg_operand" "r")
+                (const_int 0)))]
+   ""
+-  "btsti\t%0, 31")
++  "btsti\t%0, 31"
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn ""
+   [(set (reg:CC CC_REGNUM)
+@@ -184,7 +204,8 @@
+                (const_int 0)))
+    (set (match_dup 0) (plus:SI (match_dup 0) (const_int -1)))]
+   ""
+-  "declt\t%0")
++  "declt\t%0"
++  [(set_attr "type" "cmp")])
+ 
+ ;; -------------------------------------------------------------------------
+ ;; SImode unsigned integer comparisons
+@@ -195,21 +216,24 @@
+         (geu:CC (match_operand:SI 0 "csky_arith_reg_operand" "r")
+                 (match_operand:SI 1 "csky_arith_reg_operand" "r")))]
+   ""
+-  "cmphs\t%0, %1")
++  "cmphs\t%0, %1"
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn "cmpgeusi_0"
+   [(set (reg:CC CC_REGNUM)
+         (geu:CC (match_operand:SI 0 "csky_arith_reg_operand" "r")
+                 (const_int 0)))]
+   ""
+-  "cmpnei\t%0, 0")
++  "cmpnei\t%0, 0"
++  [(set_attr "type" "cmp")])
+ 
+ (define_insn "cmpleusi_t"
+   [(set (reg:CC CC_REGNUM)
+         (leu:CC (match_operand:SI 0 "csky_arith_reg_operand" "r")
+                 (match_operand:SI 1 "csky_arith_reg_operand" "r")))]
+   ""
+-  "cmphs\t%1, %0")
++  "cmphs\t%1, %0"
++  [(set_attr "type" "cmp")])
+ 
+ ;; -------------------------------------------------------------------------
+ ;; Logical operations
+@@ -465,7 +489,8 @@
+  (clobber (reg:CC CC_REGNUM))]
+  "TARGET_CSKYV1"
+  "addc64\t%0, %0, %2"
+- [(set_attr "length" "6")])
++ [(set_attr "length" "6")
++  (set_attr "type" "multi")])
+ 
+ ;; special case for "longlong += 1"
+ (define_insn ""
+@@ -480,7 +505,8 @@
+       return \"addi\t%0, 1\;cmpnei\t%0, 0\;incf\t%R0\";
+     return \"addi\t%R0, 1\;cmpnei\t%R0, 0\;incf\t%0\";
+   }"
+-  [(set_attr "length" "6")])
++  [(set_attr "length" "6")
++   (set_attr "type" "multi")])
+ 
+ ;; special case for "longlong -= 1"
+ (define_insn ""
+@@ -495,7 +521,8 @@
+        return \"cmpnei\t%0, 0\;decf\t%R0\;subi\t%0, 1\";
+     return \"cmpnei\t%R0, 0\;decf\t%0\;subi\t%R0, 1\";
+   }"
+-  [(set_attr "length" "6")])
++  [(set_attr "length" "6")
++   (set_attr "type" "multi")])
+ 
+ (define_insn "subdi3"
+   [(set (match_operand:DI 0 "csky_arith_reg_operand" "=&r")
+@@ -504,7 +531,8 @@
+    (clobber (reg:CC CC_REGNUM))]
+   ""
+   "subc64\t%0, %0, %2"
+-  [(set_attr "length" "6")])
++  [(set_attr "length" "6")
++   (set_attr "type" "multi")])
+ 
+ ;; -------------------------------------------------------------------------
+ ;; Multiplication instructions
+@@ -515,44 +543,51 @@
+         (mult:SI (match_operand:SI 1 "csky_arith_reg_operand" "%0")
+                  (match_operand:SI 2 "csky_arith_reg_operand" "r")))]
+   ""
+-  "mult\t%0, %2")
++  "mult\t%0, %2"
++  [(set_attr "type" "mult")])
+ 
+ ;;
+ ;; 32/32 signed division
+ ;;
+ (define_expand "divsi3"
+-  [(set (match_operand:SI 0 "csky_arith_reg_operand" "")
+-        (div:SI (match_operand:SI 1 "csky_arith_reg_operand" "")
+-                (match_operand:SI 2 "csky_arith_reg_operand" "")))]
++  [(parallel [(set (match_operand:SI 0 "csky_arith_reg_operand" "")
++                   (div:SI (match_operand:SI 1 "csky_arith_reg_operand" "")
++                           (match_operand:SI 2 "csky_arith_reg_operand" "")))
++              (clobber (reg:SI 1))])]
+   "TARGET_DIV"
+   "")
+ 
+-;; divs is a pseudu instruction, it will be spilit into
+-;;  "mov r1, rx" and "div rz, r1" by assembler
+-;;  modify by shangyh    06/08/2013
++;; divs is a pseudo instruction: the assembler expands it to
++;; "mov r1, rx; divs rz, r1", so it clobbers r1 (a fixed register that the
++;; prologue/epilogue and the static chain use).
+ (define_insn "*cskyv1_divsi3"
+  [(set (match_operand:SI 0 "csky_arith_reg_operand" "=r")
+        (div:SI (match_operand:SI 1 "csky_arith_reg_operand" "0")
+-               (match_operand:SI 2 "csky_arith_reg_operand" "r")))]
++               (match_operand:SI 2 "csky_arith_reg_operand" "r")))
++  (clobber (reg:SI 1))]
+  "TARGET_DIV && TARGET_CSKYV1"
+- "divs\t%0, %2")
++ "divs\t%0, %2"
++ [(set_attr "type" "div")])
+ 
+ ;;
+ ;; 32/32 unsigned division
+ ;;
+ (define_expand "udivsi3"
+-  [(set (match_operand:SI 0 "csky_arith_reg_operand" "")
+-        (udiv:SI (match_operand:SI 1 "csky_arith_reg_operand" "")
+-                 (match_operand:SI 2 "csky_arith_reg_operand" "")))]
++  [(parallel [(set (match_operand:SI 0 "csky_arith_reg_operand" "")
++                   (udiv:SI (match_operand:SI 1 "csky_arith_reg_operand" "")
++                            (match_operand:SI 2 "csky_arith_reg_operand" "")))
++              (clobber (reg:SI 1))])]
+   "TARGET_DIV"
+   "")
+ 
+ (define_insn "*cskyv1_udivsi3"
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=r")
+         (udiv:SI (match_operand:SI 1 "csky_arith_reg_operand" "0")
+-                 (match_operand:SI 2 "csky_arith_reg_operand" "r")))]
++                 (match_operand:SI 2 "csky_arith_reg_operand" "r")))
++   (clobber (reg:SI 1))]
+   "TARGET_DIV && TARGET_CSKYV1"
+-  "divu\t%0, %2")
++  "divu\t%0, %2"
++  [(set_attr "type" "div")])
+ 
+ ;; -------------------------------------------------------------------------
+ ;; Unary arithmetic
+@@ -594,7 +629,7 @@
+   "@
+   zexth\t%0
+   ld.h\t%0, %1"
+-  )
++  [(set_attr "type" "alu,load")])
+ 
+ (define_expand "zero_extendqisi2"
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "")
+@@ -609,7 +644,7 @@
+   "@
+   zextb\t%0
+   ld.b\t%0, %1"
+-  )
++  [(set_attr "type" "alu,load")])
+ 
+ (define_expand "zero_extendqihi2"
+   [(set (match_operand:HI 0 "csky_arith_reg_operand" "")
+@@ -624,7 +659,7 @@
+   "@
+   zextb\t%0
+   ld.b\t%0, %1"
+-  )
++  [(set_attr "type" "alu,load")])
+ 
+ ;; -------------------------------------------------------------------------
+ ;; Sign extension instructions
+@@ -722,7 +757,15 @@
+         (match_operand:SI 1 "general_operand"       "r,P,i,F,m,r,c,y,r,f,r"))]
+   "TARGET_CSKYV1"
+   "* return csky_output_move (insn, operands, SImode);"
+-  [(set_attr "length" "2,4,2,2,2,2,2,2,2,2,2")])
++  [(set_attr "length" "2,4,2,2,2,2,2,2,2,2,2")
++   (set (attr "type")
++        (cond [(eq_attr "alternative" "1") (const_string "alu2")
++               (eq_attr "alternative" "2,3")
++                 (symbol_ref "(enum attr_type) csky_move_const_type (operands[1])")
++               (eq_attr "alternative" "4") (const_string "load")
++               (eq_attr "alternative" "5") (const_string "store")
++               (eq_attr "alternative" "9,10") (const_string "fpu")]
++              (const_string "alu")))])
+ 
+ ;;
+ ;; HImode
+@@ -752,7 +795,15 @@
+         (match_operand:HI 1 "general_operand"       "r,P,i,F,m,r,y,r,f,r"))]
+   "TARGET_CSKYV1"
+   "* return csky_output_move (insn, operands, HImode);"
+-  [(set_attr "length" "2,4,2,2,2,2,2,2,2,2")])
++  [(set_attr "length" "2,4,2,2,2,2,2,2,2,2")
++   (set (attr "type")
++        (cond [(eq_attr "alternative" "1") (const_string "alu2")
++               (eq_attr "alternative" "2,3")
++                 (symbol_ref "(enum attr_type) csky_move_const_type (operands[1])")
++               (eq_attr "alternative" "4") (const_string "load")
++               (eq_attr "alternative" "5") (const_string "store")
++               (eq_attr "alternative" "8,9") (const_string "fpu")]
++              (const_string "alu")))])
+ 
+ ;;
+ ;; QImode
+@@ -782,7 +833,15 @@
+         (match_operand:QI 1 "general_operand"  "r,P,i,F,m,r,y,r,f,r"))]
+   "TARGET_CSKYV1"
+   "* return csky_output_move (insn, operands, QImode);"
+-   [(set_attr "length" "2,4,2,2,2,2,2,2,2,2")])
++   [(set_attr "length" "2,4,2,2,2,2,2,2,2,2")
++    (set (attr "type")
++         (cond [(eq_attr "alternative" "1") (const_string "alu2")
++                (eq_attr "alternative" "2,3")
++                  (symbol_ref "(enum attr_type) csky_move_const_type (operands[1])")
++                (eq_attr "alternative" "4") (const_string "load")
++                (eq_attr "alternative" "5") (const_string "store")
++                (eq_attr "alternative" "8,9") (const_string "fpu")]
++               (const_string "alu")))])
+ 
+ 
+ ;; DImode
+@@ -810,7 +869,8 @@
+         (match_operand:DI 1 "general_operand" "r,m,r,y,r,f,r"))]
+   ""
+   "* return csky_output_movedouble (operands, DImode);"
+-  [(set_attr "length" "4,4,4,4,4,4,4")])
++  [(set_attr "length" "4,4,4,4,4,4,4")
++   (set_attr "type" "alu2,load2,store2,alu2,alu2,fpu,fpu")])
+ 
+ ;; Load/store multiple
+ 
+@@ -851,7 +911,8 @@
+           (mem:SI (match_operand:SI 2 "register_operand" "r")))])]
+   "TARGET_MULTIPLE_STLD && TARGET_CSKYV1 &&
+    GET_CODE (operands[2]) == REG && REGNO (operands[2]) == STACK_POINTER_REGNUM"
+-  "ldm\t%1-r15,(%2)")
++  "ldm\t%1-r15,(%2)"
++  [(set_attr "type" "loadm")])
+ 
+ (define_expand "store_multiple"
+   [(match_par_dup 3 [(set (match_operand:SI 0 "" "")
+@@ -891,7 +952,8 @@
+           (match_operand:SI 1 "csky_arith_reg_operand" "r"))])]
+   "TARGET_MULTIPLE_STLD && TARGET_CSKYV1 &&
+    GET_CODE (operands[2]) == REG && REGNO (operands[2]) == STACK_POINTER_REGNUM"
+-  "stm\t%1-r15,(%2)")
++  "stm\t%1-r15,(%2)"
++  [(set_attr "type" "storem")])
+ 
+ ;; ------------------------------------------------------------------------
+ ;; Define the real conditional branch instructions.
+@@ -908,7 +970,7 @@
+                       (pc)))]
+   ""
+   "jbt\t%l0"
+-  )
++  [(set_attr "type" "branch")])
+ 
+ (define_insn "csky_jbf"
+   [(set (pc)
+@@ -917,7 +979,7 @@
+                       (pc)))]
+   ""
+   "jbf\t%l0"
+-  )
++  [(set_attr "type" "branch")])
+ 
+ ;; Conditional branch insns
+ 
+@@ -952,7 +1014,7 @@
+   [(set (pc) (label_ref (match_operand 0 "" "")))]
+   ""
+   "jbr\t%l0"
+-  )
++  [(set_attr "type" "branch")])
+ 
+ (define_expand "jump"
+   [(set (pc) (label_ref (match_operand 0 "" "")))]
+@@ -964,7 +1026,7 @@
+         (match_operand:SI 0 "csky_arith_reg_operand" "r"))]
+   ""
+   "jmp\t%0"
+-  )
++  [(set_attr "type" "branch")])
+ 
+ (define_expand "call"
+   [(parallel[(call (match_operand:SI 0 "" "")
+@@ -996,7 +1058,8 @@
+          (match_operand 1 "" ""))
+    (clobber (reg:SI LK_REGNUM))]
+   ""
+-  "* return csky_output_call (operands, 0);")
++  "* return csky_output_call (operands, 0);"
++  [(set_attr "type" "call")])
+ 
+ (define_expand "call_value"
+   [(parallel[(set (match_operand 0 "register_operand" "")
+@@ -1018,9 +1081,9 @@
+       pic_ref = legitimize_pic_address (addr_ref, SImode, 0, 0);
+       operands[1] = gen_rtx_MEM (GET_MODE (pic_ref), pic_ref);
+     }
+-  else if (GET_CODE (operands[0]) == MEM
+-      && ! register_operand (XEXP (operands[0], 0), SImode)
+-      && ! csky_symbolic_address_p (XEXP (operands[0], 0)))
++  else if (GET_CODE (operands[1]) == MEM
++      && ! register_operand (XEXP (operands[1], 0), SImode)
++      && ! csky_symbolic_address_p (XEXP (operands[1], 0)))
+     operands[1] = gen_rtx_MEM (GET_MODE (operands[1]),
+                                force_reg (Pmode,
+                                           XEXP (operands[1], 0)));
+@@ -1032,7 +1095,8 @@
+               (match_operand 2 "" "")))
+    (clobber (reg:SI LK_REGNUM))]
+   ""
+-  "* return csky_output_call (operands, 1);")
++  "* return csky_output_call (operands, 1);"
++  [(set_attr "type" "call")])
+ 
+ ;; For BLKmode value return
+ (define_insn "call_value_struct"
+@@ -1046,7 +1110,104 @@
+    (clobber (reg:SI LK_REGNUM))]
+   ""
+   "* return csky_output_call (operands, 1);"
+-)
++  [(set_attr "type" "call")])
++
++;; Sibling (tail) calls.  The epilogue runs before the jump, so an address
++;; that needs a register must be in one that the epilogue leaves alone: an
++;; argument register the call does not use (class SIBCALL_REGS, constraint
++;; "Us"; csky_function_ok_for_sibcall checks that one is free).  PIC code
++;; always jumps through a register loaded from the GOT, because the PLT
++;; entries need gb to hold the caller's GOT and the epilogue restores gb.
++
++(define_expand "sibcall"
++  [(parallel [(call (match_operand:SI 0 "" "")
++                    (match_operand 1 "" ""))
++              (return)])]
++  ""
++  "
++{
++  rtx addr = XEXP (operands[0], 0);
++
++  if (flag_pic || !csky_sibcall_address_operand (addr, SImode))
++    {
++      if (flag_pic && (CONSTANT_P (addr) || symbol_mentioned_p (addr)
++                       || label_mentioned_p (addr)))
++        addr = legitimize_pic_address (addr, SImode, 0, 1);
++      else
++        addr = force_reg (Pmode, addr);
++      operands[0] = gen_rtx_MEM (SImode, addr);
++    }
++}")
++
++(define_insn "*sibcall_internal"
++  [(call (mem:SI (match_operand:SI 0 "csky_sibcall_address_operand" "Usi"))
++         (match_operand 1 "" ""))
++   (return)]
++  "SIBLING_CALL_P (insn)"
++  "* return csky_output_sibcall (operands, 0);"
++  [(set_attr "type" "call")])
++
++(define_expand "sibcall_value"
++  [(parallel [(set (match_operand 0 "register_operand" "")
++                   (call (match_operand:SI 1 "" "")
++                         (match_operand 2 "" "")))
++              (return)])]
++  ""
++  "
++{
++  rtx addr = XEXP (operands[1], 0);
++
++  if (flag_pic || !csky_sibcall_address_operand (addr, SImode))
++    {
++      if (flag_pic && (CONSTANT_P (addr) || symbol_mentioned_p (addr)
++                       || label_mentioned_p (addr)))
++        addr = legitimize_pic_address (addr, SImode, 0, 1);
++      else
++        addr = force_reg (Pmode, addr);
++      operands[1] = gen_rtx_MEM (SImode, addr);
++    }
++}")
++
++(define_insn "*sibcall_value_internal"
++  [(set (match_operand 0 "register_operand" "=r")
++        (call (mem:SI (match_operand:SI 1 "csky_sibcall_address_operand" "Usi"))
++              (match_operand 2 "" "")))
++   (return)]
++  "SIBLING_CALL_P (insn)"
++  "* return csky_output_sibcall (operands, 1);"
++  [(set_attr "type" "call")])
++
++;; For BLKmode values returned in r2/r3 (see call_value_struct).
++(define_insn "*sibcall_value_struct"
++  [(set (match_parallel 0 ""
++          [(expr_list (match_operand:SI 3 "register_operand" "")
++                      (match_operand:SI 4 "immediate_operand" ""))
++           (expr_list (match_operand:SI 5 "register_operand" "")
++                      (match_operand:SI 6 "immediate_operand" ""))])
++        (call (mem:SI (match_operand:SI 1 "csky_sibcall_address_operand" "Usi"))
++              (match_operand 2 "" "")))
++   (return)]
++  "SIBLING_CALL_P (insn)"
++  "* return csky_output_sibcall (operands, 1);"
++  [(set_attr "type" "call")])
++
++(define_expand "sibcall_epilogue"
++  [(return)]
++  ""
++  "
++{
++  csky_expand_epilog (true);
++  DONE;
++}")
++
++;; Keep the scheduler from moving memory accesses across the point where
++;; the epilogue starts to free the frame.
++(define_insn "blockage"
++  [(unspec_volatile [(const_int 0)] VUNSPEC_BLOCKAGE)]
++  ""
++  ""
++  [(set_attr "length" "0")
++   (set_attr "type" "nop")])
+ 
+ 
+ ;; ------------------------------------------------------------------------
+@@ -1079,25 +1240,27 @@
+    (use (label_ref (match_operand 1 "" "")))]
+   ""
+   "jmp\t%0"
+-)
++  [(set_attr "type" "branch")])
+ 
+ (define_insn "*return"
+  [(return)]
+  "reload_completed && ! csky_naked_function_p ()"
+  "rts"
+- )
++ [(set_attr "type" "branch")])
+ 
+ (define_insn "*no_return"
+  [(return)]
+  "reload_completed && csky_naked_function_p ()"
+  ""
+- )
++ [(set_attr "length" "0")
++  (set_attr "type" "nop")])
+ 
+ (define_insn "prologue_use"
+   [(unspec:SI [(match_operand:SI 0 "register_operand" "")] UNSPEC_PROLOGUE_USE)]
+   ""
+   ""
+-)
++  [(set_attr "length" "0")
++   (set_attr "type" "nop")])
+ 
+ (define_expand "prologue"
+   [(const_int 0)]
+@@ -1112,7 +1275,7 @@
+     if (crtl->calls_eh_return)
+       emit_insn (gen_prologue_use (gen_rtx_REG (Pmode, 4)));
+ 
+-    csky_expand_epilog ();
++    csky_expand_epilog (false);
+   }")
+ 
+ ;; ------------------------------------------------------------------------
+@@ -1277,7 +1440,8 @@
+       gcc_unreachable();  /* never reach here */
+   }
+  }"
+- [(set_attr "length" "4,4,4")])
++ [(set_attr "length" "4,4,4")
++  (set_attr "type" "alu2")])
+ 
+ (define_insn "movf"
+  [(set (match_operand:SI 0 "register_operand" "=r,r,r")
+@@ -1309,7 +1473,8 @@
+       gcc_unreachable();  /* never reach here */
+   }
+  }"
+- [(set_attr "length" "4,4,4")])
++ [(set_attr "length" "4,4,4")
++  (set_attr "type" "alu2")])
+ 
+ ;; ------------------------------------------------------------------------
+ ;; Bitfield extract (xtrbN)
+@@ -1321,7 +1486,8 @@
+           (sign_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "")
+                            (match_operand:SI 2 "const_int_operand" "")
+                            (match_operand:SI 3 "const_int_operand" "")))
+-     (clobber (reg:CC CC_REGNUM))])]
++     (clobber (reg:CC CC_REGNUM))
++     (clobber (reg:SI 1))])]
+   ""
+   "
+ {
+@@ -1335,7 +1501,8 @@
+           (zero_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "")
+                            (match_operand:SI 2 "const_int_operand" "")
+                            (match_operand:SI 3 "const_int_operand" "")))
+-     (clobber (reg:CC CC_REGNUM))])]
++     (clobber (reg:CC CC_REGNUM))
++     (clobber (reg:SI 1))])]
+   ""
+   "
+ {
+@@ -1414,36 +1581,43 @@
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=r,b")
+         (sign_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "0,r")
+                          (const_int 8) (const_int 24)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "@
+   asri\t%0, 24
+   xtrb0\t%0, %1\;sextb\t%0"
+-  [(set_attr "length" "2,6")])
++  [(set_attr "length" "2,6")
++   (set_attr "type" "alu,multi")])
+ 
+ (define_insn ""
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=b")
+         (sign_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "r")
+                          (const_int 8) (const_int 16)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "xtrb1\t%0, %1\;sextb\t%0"
+-  [(set_attr "length" "6")])
++  [(set_attr "length" "6")
++   (set_attr "type" "multi")])
+ 
+ (define_insn ""
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=b")
+         (sign_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "r")
+                          (const_int 8) (const_int 8)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "xtrb2\t%0, %1\;sextb\t%0"
+-  [(set_attr "length" "6")])
++  [(set_attr "length" "6")
++   (set_attr "type" "multi")])
+ 
+ (define_insn ""
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=r")
+         (sign_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "0")
+                          (const_int 8) (const_int 0)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "sextb\t%0"
+   )
+@@ -1454,60 +1628,71 @@
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=r,b")
+         (zero_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "0,r")
+                          (const_int 8) (const_int 24)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "@
+   lsri\t%0, 24
+   xtrb0\t%0, %1"
+-  [(set_attr "length" "2,4")])
++  [(set_attr "length" "2,4")
++   (set_attr "type" "alu,alu2")])
+ 
+ (define_insn ""
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=b")
+         (zero_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "r")
+                          (const_int 8) (const_int 16)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "xtrb1\t%0, %1"
+-  [(set_attr "length" "4")])
++  [(set_attr "length" "4")
++   (set_attr "type" "alu2")])
+ 
+ (define_insn ""
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=b")
+         (zero_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "r")
+                          (const_int 8) (const_int 8)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "xtrb2\t%0, %1"
+-  [(set_attr "length" "4")])
++  [(set_attr "length" "4")
++   (set_attr "type" "alu2")])
+ 
+ ;; This can be peepholed if it follows a ldb ...
+ (define_insn ""
+   [(set (match_operand:SI 0 "csky_arith_reg_operand" "=r")
+         (zero_extract:SI (match_operand:SI 1 "csky_arith_reg_operand" "0")
+                          (const_int 8) (const_int 0)))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   ""
+   "zextb\t%0"
+   )
+ 
+ ;; TLS support
+-;; Load tls table pointer into r2
+-;; Doesn't clobber R3-R7.
++;; Load tls table pointer into r2.
++;; These call __read_tp (trap 3; rts), which only sets r2.  Under PIC the
++;; call goes through the PLT, and the first one runs the lazy-binding
++;; resolver, which leaves the target address in r1.
+ (define_insn "load_tp_soft"
+   [(set (reg:SI 2) (unspec:SI [(const_int 0)] UNSPEC_TLS))
+    (clobber (reg:SI LK_REGNUM))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   "!flag_pic"
+   "jbsr\t__read_tp"
+-)
++  [(set_attr "type" "call")])
+ 
+ (define_insn "load_tp_soft_pic"
+   [(set (reg:SI 2) (unspec:SI [(const_int 0)] UNSPEC_TLS))
+    (use (reg:SI GB_REGNUM))
+    (clobber (reg:SI LK_REGNUM))
+-   (clobber (reg:CC CC_REGNUM))]
++   (clobber (reg:CC CC_REGNUM))
++   (clobber (reg:SI 1))]
+   "flag_pic"
+   "lrw\tr2, __read_tp@PLT\;addu\tr2, gb\;ld.w\tr2, (r2, 0)\;jsr\tr2"
+-)
++  [(set_attr "type" "call")])
+ 
+ (define_insn "tls_get_symbol_1"
+   [(set (match_operand:SI 0 "register_operand" "=a")
+@@ -1539,7 +1724,7 @@
+             return \"\";
+       }
+   "
+-)
++  [(set_attr "type" "multi")])
+ 
+ (define_insn "tls_get_symbol_2"
+   [(set (match_operand:SI 0 "register_operand" "=a")
+@@ -1559,7 +1744,7 @@
+ 
+       }
+   "
+-)
++  [(set_attr "type" "load")])
+ 
+ (define_insn "pic_get_symbol"
+   [(set (match_operand:SI 0 "register_operand" "=a")
+@@ -1581,7 +1766,7 @@
+           gcc_unreachable ();
+       }
+   "
+-)
++  [(set_attr "type" "load")])
+ 
+ (define_insn "prologue_get_pc"
+   [(set (reg:SI LK_REGNUM)
+@@ -1598,7 +1783,7 @@
+     return \"\";
+   }
+  "
+-)
++ [(set_attr "type" "call")])
+ 
+ ;; Patterns for exception handling
+ 
+@@ -1626,7 +1811,7 @@
+     csky_set_eh_return_address (operands[0], operands[1]);
+     DONE;
+   }"
+-)
++  [(set_attr "type" "multi")])
+ 
+ ;;-----------------------------------------------------------
+ ;; Recompute gb in front of that which longjmp jump to.
+@@ -1660,15 +1845,16 @@
+     UNSPEC_STACK_SIZE)]
+   ""
+   ".stack_size\t%0, %1"
+-  [(set_attr "length"  "0")]
+-  )
++  [(set_attr "length"  "0")
++   (set_attr "type" "nop")])
+ 
+ (define_insn "trap"
+   [(trap_if (const_int 1) (const_int 0))]
+   ""
+   "bkpt"
+-)
++  [(set_attr "type" "multi")])
+ 
+ (include "fpuv1.md")
+ (include "dspv1.md")
++(include "abiv1_ck610.md")
+ 
+diff -ruN a/gcc/config/csky/abiv1_csky-protos.h b/gcc/config/csky/abiv1_csky-protos.h
+--- a/gcc/config/csky/abiv1_csky-protos.h	2026-12-15 22:57:04.193230182 +0300
++++ b/gcc/config/csky/abiv1_csky-protos.h	2026-12-15 23:09:00.000000000 +0300
+@@ -74,7 +74,13 @@
+ 
+ extern const char *csky_output_jump_label_table (void);
+ extern void csky_expand_prolog (void);
+-extern void csky_expand_epilog (void);
++extern void csky_expand_epilog (bool);
++#ifdef RTX_CODE
++extern int csky_move_const_type (rtx);
++extern bool csky_mem_address_bypass_p (rtx_insn *, rtx_insn *);
++extern bool csky_cc_bypass_p (rtx_insn *, rtx_insn *);
++extern const char *csky_output_sibcall (rtx *, int);
++#endif
+ extern int csky_const_ok_for_inline (HOST_WIDE_INT);
+ extern int csky_num_ones (HOST_WIDE_INT);
+ extern int csky_num_zeros (HOST_WIDE_INT);
+diff -ruN a/gcc/config/csky/abiv1_predicates.md b/gcc/config/csky/abiv1_predicates.md
+--- a/gcc/config/csky/abiv1_predicates.md	2026-12-15 22:57:04.193230182 +0300
++++ b/gcc/config/csky/abiv1_predicates.md	2026-12-15 21:57:32.000000000 +0300
+@@ -306,6 +306,16 @@
+ 
+ ;; TODO: Add a comment here.
+ 
++;; A sibling call's address: a symbol (jbr) unless PIC, else a register.
++
++(define_predicate "csky_sibcall_address_operand"
++  (match_code "reg,subreg,symbol_ref")
++{
++  if (GET_CODE (op) == SYMBOL_REF)
++    return !flag_pic;
++  return csky_arith_reg_operand (op, mode);
++})
++
+ (define_predicate "csky_call_address_operand"
+   (match_code "reg,subreg,symbol_ref")
+ {

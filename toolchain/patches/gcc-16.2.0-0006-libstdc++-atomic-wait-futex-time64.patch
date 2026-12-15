@@ -1,0 +1,46 @@
+--- a/libstdc++-v3/src/c++20/atomic.cc	2026-08-07 10:46:10.914213396 +0300
++++ b/libstdc++-v3/src/c++20/atomic.cc	2026-12-15 19:30:52.000000000 +0300
+@@ -152,6 +152,43 @@
+ 
+     struct timespec timeout = chrono::__to_timeout_timespec(abs_time);
+ 
++#if defined(SYS_futex_time64) && SYS_futex_time64 != SYS_futex
++    // With a 64-bit time_t on a 32-bit target the libc's timespec is not
++    // what SYS_futex reads (32-bit tv_sec and tv_nsec, see futex.cc): the
++    // kernel would take the upper half of tv_sec as tv_nsec, truncating
++    // the deadline to whole seconds.  Use SYS_futex_time64 (Linux 5.1),
++    // or SYS_futex with an old-style timespec on older kernels.
++    if (sizeof(timeout.tv_sec) > sizeof(long))
++      {
++	static atomic<bool> futex_time64_unavailable;
++	long r;
++	if (!futex_time64_unavailable.load(memory_order_relaxed))
++	  {
++	    r = syscall(SYS_futex_time64, addr, futex_op_wait_bitset_private,
++			val, &timeout, nullptr, futex_bitset_match_any);
++	    if (r == 0 || errno != ENOSYS)
++	      goto done;
++	    futex_time64_unavailable.store(true, memory_order_relaxed);
++	  }
++	{
++	  struct { long tv_sec; long tv_nsec; } rt;
++	  rt.tv_sec = timeout.tv_sec > LONG_MAX ? LONG_MAX : long(timeout.tv_sec);
++	  rt.tv_nsec = timeout.tv_nsec;
++	  r = syscall(SYS_futex, addr, futex_op_wait_bitset_private, val,
++		      &rt, nullptr, futex_bitset_match_any);
++	}
++      done:
++	if (r)
++	  {
++	    if (errno == ETIMEDOUT)
++	      return false;
++	    if (errno != EAGAIN && errno != EINTR)
++	      __throw_system_error(errno);
++	  }
++	return true;
++      }
++#endif
++
+     if (syscall(SYS_futex, addr, futex_op_wait_bitset_private, val,
+ 		&timeout, nullptr, futex_bitset_match_any))
+       {

@@ -1,0 +1,182 @@
+diff --git a/linux-user/csky/cpu_loop.c b/linux-user/csky/cpu_loop.c
+index f3caa900..ddb0c913 100644
+--- a/linux-user/csky/cpu_loop.c
++++ b/linux-user/csky/cpu_loop.c
+@@ -53,17 +53,15 @@ void cpu_loop(CPUCSKYState *env)
+             env->pc += 2;
+             /*CLONE_SETTLS=0x8000 */
+ #if defined(CONFIG_CSKY_KERNEL_4X)
+-           if((env->regs[1] == 220) && (env->regs[2] & 0x8000)){
+-                cpu_set_tls(env, env->regs[6]);
+-            }
++           /* CLONE_SETTLS is handled for the child by do_fork(); setting it
++              here would clobber the parent thread's TLS.  */
+             if(env->regs[1] == 244){
+                 cpu_set_tls(env, env->regs[2]);
+                 break;
+             }
+ #else
+-           if((env->regs[1] == 120) && (env->regs[2] & 0x8000)){
+-                cpu_set_tls(env, env->regs[6]);
+-            }
++           /* CLONE_SETTLS is handled for the child by do_fork(); setting it
++              here would clobber the parent thread's TLS.  */
+             if(env->regs[1] == 218){
+                 cpu_set_tls(env, env->regs[2]);
+                 break;
+@@ -82,17 +80,15 @@ void cpu_loop(CPUCSKYState *env)
+             env->pc += 4;
+             /*two ways to set tls*/
+ #if defined(CONFIG_CSKY_KERNEL_4X)
+-            if((env->regs[7] == 220) && (env->regs[0] & 0x8000)){
+-                cpu_set_tls(env, env->regs[4]);
+-            }
++            /* CLONE_SETTLS is handled for the child by do_fork(); setting it
++               here would clobber the parent thread's TLS.  */
+             if (env->regs[7] == 244) {
+                 cpu_set_tls(env, env->regs[0]);
+                 break;
+             }
+ #else
+-            if((env->regs[7] == 120) && (env->regs[0] & 0x8000)){
+-                cpu_set_tls(env, env->regs[4]);
+-            }
++            /* CLONE_SETTLS is handled for the child by do_fork(); setting it
++               here would clobber the parent thread's TLS.  */
+             if(env->regs[7] == 218){
+                 cpu_set_tls(env, env->regs[0]);
+                 break;
+@@ -112,22 +108,20 @@ void cpu_loop(CPUCSKYState *env)
+         case EXCP_CSKY_TRAP2:
+ #if defined(TARGET_CSKYV1)
+             env->pc += 2;
++            /* Guest threads run in parallel: the compare-and-swap must be
++               atomic on the host.  */
+             host_ptr = g2h(cs, env->regs[4]);
+-            if(tswap32(env->regs[2]) != *host_ptr)
+-                env->regs[2] = 1;
+-            else{
+-                *host_ptr = tswap32(env->regs[3]);
+-                env->regs[2] = 0;
+-            }
++            env->regs[2] = qatomic_cmpxchg((uint32_t *)host_ptr,
++                                           tswap32(env->regs[2]),
++                                           tswap32(env->regs[3]))
++                           != tswap32(env->regs[2]);
+ #elif defined(TARGET_CSKYV2)
+             env->pc += 4;
+             host_ptr = g2h(cs, env->regs[2]);
+-            if (tswap32(env->regs[0]) != *host_ptr)
+-                env->regs[0] = 1;
+-            else {
+-                *host_ptr = tswap32(env->regs[1]);
+-                env->regs[0] = 0;
+-            }
++            env->regs[0] = qatomic_cmpxchg((uint32_t *)host_ptr,
++                                           tswap32(env->regs[0]),
++                                           tswap32(env->regs[1]))
++                           != tswap32(env->regs[0]);
+ #endif
+             break;
+         case EXCP_CSKY_TRAP3:
+diff --git a/linux-user/csky/signal.c b/linux-user/csky/signal.c
+index e584901c..b1d2d4aa 100644
+--- a/linux-user/csky/signal.c
++++ b/linux-user/csky/signal.c
+@@ -210,15 +210,25 @@ setup_return(CPUCSKYState *env, struct target_sigaction *ka,
+     abi_ulong retcode;
+     /* int err = 0; */
+ 
++#if defined(TARGET_CSKYV1)
++    /* Like the kernel (arch/csky/kernel/signal.c), ignore SA_RESTORER and
++       return through the same code as the vDSO rt_sigreturn
++       (abiv1/inc/abi/vdso.h): movi r1, 127; addi r1, (__NR_rt_sigreturn -
++       127); trap 0.  The unwinder (libgcc linux-unwind.h) recognises
++       signal frames by exactly this sequence.  */
++    if (1) {
++        __put_user(0x6000 + (127 << 4) + 1, rc);
++        __put_user(0x2000 + ((TARGET_NR_rt_sigreturn - 127 - 1) << 4) + 1,
++                   rc + 1);
++        __put_user(0x0008, rc + 2);
++        __put_user(0x0008, rc + 3);
++        retcode = rc_addr;
++    } else
++#endif
+     if (ka->sa_flags & TARGET_SA_RESTORER) {
+         retcode = ka->sa_restorer;
+     } else {
+ #if defined(TARGET_CSKYV1)
+-        /* movi r1, 127; addi r1, 32; addi r1, (_NR_rt_sigreturn - 127 -32); trap0 */
+-        __put_user(0x6000 + (127 << 4) + 1, rc);
+-        __put_user(0x2000 + (31 << 4) +1, rc + 1);
+-        __put_user(0x2000 + ((TARGET_NR_rt_sigreturn - 127 - 32 -1) << 4) + 1, rc + 2);
+-        __put_user(0x0008, rc + 3);
+ #elif defined(TARGET_CSKYV2)
+         __put_user(0xea07, rc);/* movi r7, xxx */
+         __put_user(TARGET_NR_rt_sigreturn, rc + 1);
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 9af0527c..4a5c5300 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -362,7 +362,7 @@ _syscall3(int, sys_sched_getaffinity, pid_t, pid, unsigned int, len,
+ _syscall3(int, sys_sched_setaffinity, pid_t, pid, unsigned int, len,
+           unsigned long *, user_mask_ptr);
+ /* sched_attr is not defined in glibc */
+-struct sched_attr {
++struct qemu_sched_attr {
+     uint32_t size;
+     uint32_t sched_policy;
+     uint64_t sched_flags;
+@@ -375,10 +375,10 @@ struct sched_attr {
+     uint32_t sched_util_max;
+ };
+ #define __NR_sys_sched_getattr __NR_sched_getattr
+-_syscall4(int, sys_sched_getattr, pid_t, pid, struct sched_attr *, attr,
++_syscall4(int, sys_sched_getattr, pid_t, pid, struct qemu_sched_attr *, attr,
+           unsigned int, size, unsigned int, flags);
+ #define __NR_sys_sched_setattr __NR_sched_setattr
+-_syscall3(int, sys_sched_setattr, pid_t, pid, struct sched_attr *, attr,
++_syscall3(int, sys_sched_setattr, pid_t, pid, struct qemu_sched_attr *, attr,
+           unsigned int, flags);
+ #define __NR_sys_sched_getscheduler __NR_sched_getscheduler
+ _syscall1(int, sys_sched_getscheduler, pid_t, pid);
+@@ -11490,7 +11490,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+     case TARGET_NR_sched_getattr:
+         {
+             struct target_sched_attr *target_scha;
+-            struct sched_attr scha;
++            struct qemu_sched_attr scha;
+             if (arg2 == 0) {
+                 return -TARGET_EINVAL;
+             }
+@@ -11511,7 +11511,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+                 target_scha->sched_runtime = tswap64(scha.sched_runtime);
+                 target_scha->sched_deadline = tswap64(scha.sched_deadline);
+                 target_scha->sched_period = tswap64(scha.sched_period);
+-                if (scha.size > offsetof(struct sched_attr, sched_util_min)) {
++                if (scha.size > offsetof(struct qemu_sched_attr, sched_util_min)) {
+                     target_scha->sched_util_min = tswap32(scha.sched_util_min);
+                     target_scha->sched_util_max = tswap32(scha.sched_util_max);
+                 }
+@@ -11522,7 +11522,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+     case TARGET_NR_sched_setattr:
+         {
+             struct target_sched_attr *target_scha;
+-            struct sched_attr scha;
++            struct qemu_sched_attr scha;
+             uint32_t size;
+             int zeroed;
+             if (arg2 == 0) {
+diff --git a/target/csky/cpu-param.h b/target/csky/cpu-param.h
+index 80554cc0..3ce4d637 100644
+--- a/target/csky/cpu-param.h
++++ b/target/csky/cpu-param.h
+@@ -25,7 +25,7 @@
+ #define TARGET_PHYS_ADDR_SPACE_BITS 32
+ 
+ #ifdef CONFIG_USER_ONLY
+-#define TARGET_VIRT_ADDR_SPACE_BITS 30
++#define TARGET_VIRT_ADDR_SPACE_BITS 31  /* kernel TASK_SIZE is 2 GiB; 30 put TASK_UNMAPPED_BASE at the end */
+ #else
+ #define TARGET_VIRT_ADDR_SPACE_BITS 32
+ #endif
