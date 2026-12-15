@@ -35,7 +35,8 @@ scripts expect.
 | `config/` | Kernel `.config` of the running kernel; BusyBox `.config` |
 | `build_variant.sh` | Kernel build used since the DVB work: `build_variant.sh <name> <initramfs yes/no> <trim yes/no>` → `~/serve/<name>.img` (uImage) |
 | `build.sh`, `init`, `initramfs.list` | The first bring-up build (defconfig + `scripts/config`, initramfs console) |
-| `build_rootfs.sh`, `S05watchdog`, `S10network`, `netwatch`, `S60gxmon` | Userspace: static uClibc-ng BusyBox + dropbear + e2fsprogs, BusyBox init, DHCP on every interface as it appears, NTP, watchdog daemon |
+| `build_rootfs.sh`, `S05watchdog`, `S10network`, `netwatch` | Userspace: static uClibc-ng BusyBox + dropbear + e2fsprogs, BusyBox init, DHCP on every interface as it appears, NTP, watchdog daemon |
+| `S60gxmon` | Optional init script that runs the `gxmon` signal logger at boot. Not installed by `build_rootfs.sh`: its sweeps switch LNB power on every 10 minutes, so only install it while the box sits on a dish |
 | `gxi2cscan.c`, `dmx/gxdmx.c` | Register-level tools (I2C scan; demux registers via `/dev/mem`) |
 | `minisatip/patches/` | GCC 6.3 backport of minisatip (see below) |
 | `host/` | PC-side scripts (see below) |
