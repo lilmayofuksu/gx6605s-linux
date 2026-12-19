@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build a variant kernel in its own build dir.
 #   build_variant.sh <name> <initramfs: yes|no> <trim: yes|no>
-# Output: ~/serve/<name>.img (uImage, load/entry = _start)
+# Output: ~/serve/<name>.img (uImage, load/entry = _start); the modules stay
+# in the build dir (build_rootfs.sh installs them)
 set -e
 NAME=$1; INITRAMFS=$2; TRIM=$3
 K=$HOME/mainline/linux-6.12.122
@@ -25,7 +26,7 @@ if [ "$TRIM" = yes ]; then
 		--disable SUNRPC --disable LOCKD --disable PROC_KCORE
 fi
 $MAKE olddefconfig >/dev/null
-$MAKE -j"$(nproc)" Image > $O/build.log 2>&1 || { grep -E 'error' $O/build.log | head; exit 1; }
+$MAKE -j"$(nproc)" Image modules > $O/build.log 2>&1 || { grep -E 'error' $O/build.log | head; exit 1; }
 START=$(${HOME}/gxtools_ck610/bin/csky-linux-nm $O/vmlinux | awk '$NF == "_start" {print $1}')
 END=$(${HOME}/gxtools_ck610/bin/csky-linux-nm $O/vmlinux | awk '$NF == "_end" {print $1}')
 gzip -9 -n -c $O/arch/csky/boot/Image > $O/Image.gz

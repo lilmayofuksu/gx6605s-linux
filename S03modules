@@ -1,0 +1,26 @@
+#!/bin/sh
+# Load the GX6605S drivers that are built as modules: the video decoder
+# (V4L2 mem2mem), the audio decoder (/dev/gxadec and the compress-offload
+# card) and the IR receiver. modprobe pulls in what each one needs
+# (videobuf2, snd-compress, rc-core) from /lib/modules/$(uname -r); the
+# firmwares are in /lib/firmware/gx6605s. The front panel driver is loaded
+# by S99panel.
+MODULES="gx6605s-vdec gx6605s-adec gx6605s-ir"
+D=/lib/modules/$(uname -r)
+
+case "$1" in
+start)
+	# BusyBox's small modprobe works from its own index, modules.dep.bb
+	# (without one it tries each module before its dependencies): make it
+	# when it is missing or older than a module. The clock isn't set yet
+	# (NTP comes later), so the index gets the newest module's time.
+	new=$(ls -t $(find $D -name '*.ko') $D/modules.dep | head -1)
+	if [ ! -f $D/modules.dep.bb ] || [ "$new" -nt $D/modules.dep.bb ]; then
+		depmod && touch -r "$new" $D/modules.dep.bb
+	fi
+	for m in $MODULES; do
+		modprobe $m || echo "S03modules: $m not loaded" >&2
+	done
+	;;
+stop) ;;
+esac

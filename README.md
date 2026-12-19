@@ -3,16 +3,19 @@
 Linux 6.12 LTS on a GX6605S satellite set-top box (Redline G50 board, C-SKY
 CK610 / ABIv1 CPU, 64 MB RAM), with a working DVB-S/S2 front end and
 transport demux, a small BusyBox userspace, and SAT>IP streaming through
-upstream minisatip. The box's boot loader is in a separate repo,
-[gxloader](https://github.com/lilmayofuksu/gxloader) (branch `hdmi`); it
-boots the kernel and dtb from a USB stick (`bootusb mlr.img mlr.dtb`).
+upstream minisatip. The box boots U-Boot from its SPI flash (own SPL and
+U-Boot port: [u-boot-gx6605s](https://github.com/lilmayofuksu/u-boot-gx6605s),
+branch `gx6605s`), which loads the kernel and dtb from the USB stick's FAT
+partition (`mlr.img`, `mlr.dtb`). The loader it replaced, a recreation of the
+vendor's gxloader, is in [gxloader](https://github.com/lilmayofuksu/gxloader)
+(branch `hdmi`).
 
 ## What works
 
 | Area | State |
 |---|---|
-| Boot | Loader autoboots mainline from the USB stick to a login in ~14 s; 1080p HDMI console (U-Boot's OSD framebuffer via `simple-framebuffer`, then the DRM driver's fbdev) and serial `ttyS0` 115200 |
-| CPU caches | Fine once the loader hands over CCR 0x7d / hint 0x1c (the loader's own CCR bit 18 corrupts memory under mainline) |
+| Boot | U-Boot autoboots mainline from the USB stick (3 s countdown); 1080p HDMI console (U-Boot's OSD framebuffer via `simple-framebuffer`, then the DRM driver's fbdev) and serial `ttyS0` 115200. The drivers built as modules (decoders, IR, front panel) load at boot (`S03modules`, `S99panel`) |
+| CPU caches | Fine with CCR 0x7d / hint 0x1c, as U-Boot hands over (the old loader's own CCR bit 18 corrupted memory under mainline) |
 | USB | EHCI/OHCI: the stick (rootfs on `sda3`), RTL8152 Ethernet, Android USB tethering (rndis) |
 | I2C | `i2c-gx6605s` (patch 0006) |
 | Watchdog / reboot | `gx6605s_wdt`: `/dev/watchdog` and the restart handler |
@@ -53,7 +56,7 @@ scripts expect.
 | `config/` | Kernel `.config` of the running kernel; BusyBox `.config` |
 | `build_variant.sh` | Kernel build used since the DVB work: `build_variant.sh <name> <initramfs yes/no> <trim yes/no>` → `~/serve/<name>.img` (uImage) |
 | `build.sh`, `init`, `initramfs.list` | The first bring-up build (defconfig + `scripts/config`, initramfs console) |
-| `build_rootfs.sh`, `S05watchdog`, `S10network`, `netwatch` | Userspace: static uClibc-ng BusyBox + dropbear + e2fsprogs, BusyBox init, DHCP on every interface as it appears, NTP, watchdog daemon |
+| `build_rootfs.sh`, `S03modules`, `S05watchdog`, `S10network`, `netwatch`, `S99panel` | Userspace: static uClibc-ng BusyBox + dropbear + e2fsprogs, BusyBox init, DHCP on every interface as it appears, NTP, watchdog daemon, front-panel LEDs. The kernel's modules (`modules_install` from its build dir, `KBUILD=`, default `~/mainline/build-mlk`) go to `/lib/modules/6.12.122`; `S03modules` loads the video decoder, the audio decoder and the IR receiver at boot (and makes BusyBox modprobe's index, `modules.dep.bb`, when it is missing or older than a module), `S99panel` the front panel. Firmwares go to `/lib/firmware/gx6605s`: the video decoder's from `video/fw`, the audio decoder's from the gx3201 SDK (`ADEC_FW=<dir>`) |
 | `S60gxmon` | Optional init script that runs the `gxmon` signal logger at boot. Not installed by `build_rootfs.sh`: its sweeps switch LNB power on every 10 minutes, so only install it while the box sits on a dish |
 | `gxi2cscan.c`, `dmx/gxdmx.c` | Register-level tools (I2C scan; demux registers via `/dev/mem`) |
 | `minisatip/patches/` | GCC 6.3 backport of minisatip (see below) |
@@ -71,9 +74,10 @@ built with it need kernel patches 0007 and 0008 if they use threads.
 ```sh
 cd ~/mainline && git clone <this repo> src
 ./src/prepare_kernel.sh            # ~/mainline/linux-6.12.122.tar.xz -> ~/mainline/linux-6.12.122
-./src/build_variant.sh mls no no   # -> ~/serve/mls.img
+./src/build_variant.sh mlk no no   # -> ~/serve/mlk.img, modules in ~/mainline/build-mlk
 dtc -I dts -O dtb -o ~/serve/mlr.dtb src/gx6605s.dts
-./src/build_rootfs.sh              # -> ~/serve/rootfs.tar.gz (unpack onto the stick's ext4 partition)
+ADEC_FW=<SDK>/gxavdev/firmware/gx3201 ./src/build_rootfs.sh
+                                   # -> ~/serve/rootfs.tar.gz (unpack onto the stick's ext4 partition)
 ```
 
 The kernel and dtb go onto the stick's FAT partition as `mlr.img` and

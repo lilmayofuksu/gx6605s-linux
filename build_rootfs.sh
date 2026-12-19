@@ -95,6 +95,28 @@ chmod 755 usr/sbin/netwatch
 cp $HOME/mainline/src/S05watchdog etc/init.d/S05watchdog
 chmod 755 etc/init.d/S05watchdog
 
+# kernel modules from the kernel's build dir (decoders, IR, front panel, DES
+# engine), loaded at boot by S03modules; firmwares in /lib/firmware/gx6605s:
+# the video decoder's from video/fw, the audio decoder's from the gx3201 SDK
+# (vendor binaries, not in the repo: ADEC_FW=<dir with mpeg12a.bin, ac3.bin,
+# mpeg4_aac.bin, dolby51.bin>)
+make -C $ML/linux-6.12.122 O=${KBUILD:-$ML/build-mlk} ARCH=csky CROSS_COMPILE=$TC/csky-linux- \
+	INSTALL_MOD_PATH=$R INSTALL_MOD_STRIP=1 modules_install >/dev/null
+rm -f $R/lib/modules/*/build
+cp $HOME/mainline/src/S03modules etc/init.d/S03modules
+mkdir -p lib/firmware/gx6605s
+cp $HOME/mainline/src/video/fw/bootcode.bin lib/firmware/gx6605s/boda-boot.bin
+cp $HOME/mainline/src/video/fw/bitcode-res10-codec2.bin lib/firmware/gx6605s/boda-mpeg2.bin
+cp $HOME/mainline/src/video/fw/bitcode-res0d-codec0.bin lib/firmware/gx6605s/boda-h264.bin
+if [ -n "$ADEC_FW" ]; then
+	cp $ADEC_FW/mpeg12a.bin lib/firmware/gx6605s/adec-mpeg12a.bin
+	cp $ADEC_FW/ac3.bin lib/firmware/gx6605s/adec-ac3.bin
+	cp $ADEC_FW/mpeg4_aac.bin lib/firmware/gx6605s/adec-mpeg4-aac.bin
+	cp $ADEC_FW/dolby51.bin lib/firmware/gx6605s/adec-dolby51.bin
+else
+	echo "ADEC_FW not set: no audio decoder firmware in the rootfs"
+fi
+
 # front panel: red LED while booting, green when up (S99panel), fd650ctl
 # as the fallback when the fd650 driver is not there
 cp $HOME/mainline/src/S99panel etc/init.d/S99panel
