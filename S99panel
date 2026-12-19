@@ -1,0 +1,39 @@
+#!/bin/sh
+# Front panel LEDs: red while booting or shutting down, green once the box is
+# up. This runs last at boot (network, NTP and SSH have started) and first at
+# shutdown (rcK stops the S scripts in reverse).
+#
+# U-Boot shows "boot" with the red LED at power-on. With the fd650 driver
+# (kernel with the front-panel dtb node; modules in /lib/modules/panel if it
+# is not built in) the LEDs are in /sys/class/leds; otherwise fd650ctl drives
+# the FD650 directly (digit 2's decimal point = red, digit 3's = green).
+LEDS=/sys/class/leds
+MODS=/lib/modules/panel
+
+driver() {
+	[ -d $LEDS/green:lock ] && return 0
+	if [ -d /sys/firmware/devicetree/base/front-panel ] && [ -f $MODS/fd650.ko ]; then
+		insmod $MODS/line-display.ko 2>/dev/null
+		insmod $MODS/fd650.ko 2>/dev/null
+	fi
+	[ -d $LEDS/green:lock ]
+}
+
+case "$1" in
+start)
+	if driver; then
+		echo 0 > $LEDS/red:standby/brightness
+		echo 1 > $LEDS/green:lock/brightness
+	else
+		fd650ctl raw 00 00 00 80
+	fi
+	;;
+stop)
+	if [ -d $LEDS/red:standby ]; then
+		echo 0 > $LEDS/green:lock/brightness
+		echo 1 > $LEDS/red:standby/brightness
+	else
+		fd650ctl raw 00 00 80 00
+	fi
+	;;
+esac

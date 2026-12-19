@@ -66,6 +66,9 @@ mount -t tmpfs tmpfs /tmp
 mount -t tmpfs -o mode=0755 tmpfs /run
 mount -o remount,rw /
 hostname -F /etc/hostname
+# 64 MB with 40 MB of CMA: no watermark boosting (after a CMA compaction it
+# raises the free-memory minimum by megabytes and wakes the OOM killer)
+echo 0 > /proc/sys/vm/watermark_boost_factor
 for s in /etc/init.d/S??*; do
 	[ -x "$s" ] && "$s" start
 done
@@ -91,6 +94,12 @@ cp $HOME/mainline/src/netwatch usr/sbin/netwatch
 chmod 755 usr/sbin/netwatch
 cp $HOME/mainline/src/S05watchdog etc/init.d/S05watchdog
 chmod 755 etc/init.d/S05watchdog
+
+# front panel: red LED while booting, green when up (S99panel), fd650ctl
+# as the fallback when the fd650 driver is not there
+cp $HOME/mainline/src/S99panel etc/init.d/S99panel
+$TC/csky-linux-uclibc-gcc -static -O2 -o usr/sbin/fd650ctl $HOME/mainline/src/panel/fd650ctl.c
+$STRIP usr/sbin/fd650ctl
 
 cat > etc/init.d/S30ntp <<'EOF'
 #!/bin/sh

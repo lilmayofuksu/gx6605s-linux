@@ -37,10 +37,10 @@
 		bootargs = "console=tty0 console=ttyS0,115200 earlycon root=/dev/sda3 rootfstype=ext4 rw rootwait";
 
 		/*
-		 * HDMI console: the loader's bootusb sets up this 1920x1080 RGB565
-		 * framebuffer on the VPU OSD layer (handoff_osd_console), already
-		 * black, with the anti-flicker filter off; the video output itself
-		 * (1080p60 DVI) runs from boot. Mainline's simplefb drives it.
+		 * Boot console: U-Boot leaves this 1920x1080 RGB565 framebuffer on
+		 * the VPU OSD layer with 1080p60 HDMI running. simplefb drives it
+		 * until gx6605s-drm takes over (DRM fbdev, CMA buffers); the DRM
+		 * driver then gives the memory back to the page allocator.
 		 */
 		framebuffer@13a00000 {
 			compatible = "simple-framebuffer";
@@ -62,22 +62,40 @@
 		#size-cells = <1>;
 		ranges;
 
-		/* OSD framebuffer (0x3f4800) + its region head at 0x13df5000 */
-		osd-framebuffer@13a00000 {
+		/*
+		 * U-Boot's console framebuffer (0x3f4800) + its OSD region head at
+		 * 0x13df5000. Mapped (no "no-map"): gx6605s-drm frees it once its
+		 * own OSD setup has replaced U-Boot's.
+		 *
+		 * (The old gxloader also left the SVPU capture engine DMA-writing an
+		 * SD copy of the picture to 0x13ed0000-0x13ffffff every field. Our
+		 * U-Boot does not start it - that memory stays 0xff - so it is
+		 * ordinary RAM now. Booting mainline from the old loader would need
+		 * that reservation back.)
+		 */
+		bootfb: osd-framebuffer@13a00000 {
 			reg = <0x13a00000 0x00400000>;
-			no-map;
 		};
 
 		/*
-		 * The loader's video init (gx_vpu.c, SVPU_FB_BASE 0x93ED0000) leaves
-		 * the SVPU capture engine running: it DMA-writes the scaled SD frame
-		 * (720x576 Y at +0, chroma at +0x65400) here every field. Keep the
-		 * kernel off it. (The memory corruption seen during bring-up was the
-		 * CK610 cache configuration, not this, but the DMA is real.)
+		 * Default CMA area, 40 MB: video decoder buffers (firmware code/work,
+		 * bitstream ring, decoded frames), the DRM console and plane buffers,
+		 * the demux ring. Reusable, so movable pages use it whenever nothing
+		 * has claimed it: an idle decoder costs no RAM. A 1080i H.264
+		 * broadcast (6 reference frames + 2 for display, 3.1 MB + 0.5 MB
+		 * motion vectors each) takes about 30 MB of it.
+		 *
+		 * Fixed from the first page block (4 MB) after the kernel's _end up
+		 * to below U-Boot's framebuffer. It covers the spot where U-Boot's
+		 * bootm puts the device tree (~0x1307b000): fine for a reusable,
+		 * mapped area, since csky copies the device tree during setup_arch
+		 * and the pages only reach the allocator at core_initcall.
 		 */
-		svpu-capture@13ed0000 {
-			reg = <0x13ed0000 0x00130000>;
-			no-map;
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x10c00000 0x02800000>;
+			linux,cma-default;
 		};
 	};
 
@@ -124,6 +142,91 @@
 			compatible = "nationalchip,gx6605s-wdt";
 			reg = <0x0020b000 0x400>;
 			clocks = <&osc27m>;
+		};
+
+		/*
+		 * Video decoder: Chips&Media BODA (BIT processor + MBC at
+		 * +0x400 + GDMA/GDI at +0x1000), firmware from the box.
+		 */
+		video-decoder@4200000 {
+			compatible = "nationalchip,gx6605s-vdec";
+			reg = <0x04200000 0x2000>;
+			interrupts = <61>;	/* buffers from the default CMA area */
+		};
+
+		/*
+		 * Audio decoder: an OpenCores OR1200 MCU (237 MHz, no MMU) that
+		 * runs vendor codec firmware from SDRAM (buffers from the
+		 * default CMA area).
+		 */
+		audio-decoder@4600000 {
+			compatible = "nationalchip,gx6605s-adec";
+			reg = <0x04600000 0x200>;
+			interrupts = <37>;
+		};
+
+		/* M2M crypto engine ("MTC"): only DES/3DES work on the GX6605S */
+		crypto@fc0000 {
+			compatible = "nationalchip,gx6605s-mtc";
+			reg = <0x00fc0000 0x2a0>;
+			interrupts = <48>;
+		};
+
+		/*
+		 * I2S playback: the "play" block (I2S serializer, feeds the HDMI
+		 * transmitter), its audio SDC DMA and the audio top block (S/PDIF
+		 * side, second DMA over the same ring). "cfg" is the SoC config
+		 * block (audio DTOs and clock gates), shared, not claimed.
+		 */
+		i2s: i2s@4a00000 {
+			compatible = "nationalchip,gx6605s-i2s";
+			reg = <0x04a00000 0x100>, <0x04b00000 0x100>,
+			      <0x04c00000 0x100>, <0x0030a000 0x200>;
+			reg-names = "play", "sdc", "atop", "cfg";
+			interrupts = <38>;
+			#sound-dai-cells = <0>;
+		};
+
+		/*
+		 * DesignWare HDMI TX v2.00a: mainline dw-hdmi (EDID, HPD, I2S
+		 * audio through hdmi-codec) with the gx6605s-drm glue's PHY ops.
+		 * Interrupt line found by measurement (I2C-master done IRQ); the
+		 * real isfr/iahb rates are unknown (only the I2C master's SCL
+		 * timing derives from isfr).
+		 */
+		hdmi: hdmi@4f00000 {
+			compatible = "nationalchip,gx6605s-dw-hdmi";
+			reg = <0x04f00000 0x20000>;
+			interrupts = <54>;
+			clocks = <&osc27m>, <&osc27m>;
+			clock-names = "isfr", "iahb";
+			#sound-dai-cells = <0>;
+		};
+
+		/*
+		 * VPU (OSD/video layers) with the DVE timing generator (VOUT0 at
+		 * +0x4000), feeding the HDMI TX. "cfg" = the SoC config block
+		 * (pixel clock divider), shared, not claimed.
+		 */
+		display-controller@4800000 {
+			compatible = "nationalchip,gx6605s-vpu";
+			reg = <0x04800000 0x5000>, <0x0030a000 0x200>;
+			reg-names = "vpu", "cfg";
+			interrupts = <46>;	/* field start (every second frame) */
+			nationalchip,hdmi = <&hdmi>;
+			nationalchip,boot-framebuffer = <&bootfb>;
+		};
+
+		/*
+		 * IR receiver (GX3201-class "IRR"): the front panel's IR line.
+		 * Version register 0x20110909; the vendor's older 4-register
+		 * block at 0x204000 is not used on this chip.
+		 */
+		ir@204800 {
+			compatible = "nationalchip,gx6605s-ir";
+			reg = <0x00204800 0x100>;
+			clocks = <&osc27m>;
+			interrupts = <4>;
 		};
 
 		/* NationalChip I2C (vendor bus 3); one unidentified device at 0x72 */
@@ -212,64 +315,61 @@
 		};
 	};
 
-	/* front-panel keys; GPIO flag 1 = GPIO_ACTIVE_LOW */
-	keys {
-		compatible = "gpio-keys-polled";
-		poll-interval = <100>;
-		autorepeat;
+	/*
+	 * Front panel: a separate board with an FD650B-S driving 4 x 7-segment
+	 * digits, a clock colon and two LEDs, plus the IR receiver (header V, G,
+	 * D, C, IR). The FD650 sits on its own 2-wire bus, SoC GPIO 1 = clock,
+	 * GPIO 2 = data (the box's firmware; the pads need the GPIO function in
+	 * the pin mux, which U-Boot sets). The panel has no buttons. The
+	 * decimal-point bits of digits 1-3 are the colon, the red and the green
+	 * LED (the box's firmware calls them standby and lock).
+	 *
+	 * The vendor dtb's gpio-keys on GPIO 5-9 and gpio-leds on GPIO 11-13
+	 * were not this board: the box's firmware never uses those pins
+	 * (GPIO 10 is the LNB power enable, see dvb@4e00000).
+	 *
+	 * GPIO flags: 0 = active high, 6 = open drain (GPIO_SINGLE_ENDED |
+	 * GPIO_LINE_OPEN_DRAIN); LED colours 1 = red, 2 = green.
+	 */
+	front-panel {
+		compatible = "fdhisi,fd650";
+		clk-gpios = <&gpio 1 0>;
+		dat-gpios = <&gpio 2 6>;
+		#address-cells = <1>;
+		#size-cells = <0>;
 
-		key-left {
-			label = "button8";
-			linux,code = <105>;		/* KEY_LEFT */
-			gpios = <&gpio 8 1>;
+		led@1 {
+			reg = <1>;
+			label = "panel:colon";
 		};
 
-		key-right {
-			label = "button6";
-			linux,code = <106>;		/* KEY_RIGHT */
-			gpios = <&gpio 6 1>;
+		/* lit by U-Boot at power-on; /etc/init.d/S99panel swaps it for green */
+		led@2 {
+			reg = <2>;
+			color = <1>;
+			function = "standby";
+			default-state = "on";
 		};
 
-		key-up {
-			label = "button5";
-			linux,code = <103>;		/* KEY_UP */
-			gpios = <&gpio 5 1>;
-		};
-
-		key-down {
-			label = "button9";
-			linux,code = <108>;		/* KEY_DOWN */
-			gpios = <&gpio 9 1>;
-		};
-
-		key-enter {
-			label = "button7";
-			linux,code = <28>;		/* KEY_ENTER */
-			gpios = <&gpio 7 1>;
+		led@3 {
+			reg = <3>;
+			color = <2>;
+			function = "lock";
 		};
 	};
 
-	leds {
-		compatible = "gpio-leds";
+	/* HDMI audio: the I2S play block into the HDMI transmitter's I2S input */
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "GX6605S HDMI";
+		simple-audio-card,format = "i2s";
 
-		/* GPIO 10 ("led10" in the vendor dtb) is the LNB power enable: see dvb@4e00000 */
-
-		led-11 {
-			label = "led11";
-			gpios = <&gpio 11 1>;
-			linux,default-trigger = "timer";
+		simple-audio-card,cpu {
+			sound-dai = <&i2s>;
 		};
 
-		led-12 {
-			label = "led12";
-			gpios = <&gpio 12 1>;
-			linux,default-trigger = "default-on";
-		};
-
-		led-13 {
-			label = "led13";
-			gpios = <&gpio 13 1>;
-			linux,default-trigger = "default-on";
+		simple-audio-card,codec {
+			sound-dai = <&hdmi>;
 		};
 	};
 };
