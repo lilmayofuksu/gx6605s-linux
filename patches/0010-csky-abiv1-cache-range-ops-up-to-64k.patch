@@ -1,0 +1,35 @@
+csky: abiv1: walk cache ranges below 64 KiB line by line
+
+cache_op_range() turned every range of a page or more into a whole
+data-cache operation: write back and invalidate everything. DMA syncs of
+that size are routine - a sound buffer after each write (ALSA syncs the
+whole buffer, 32 KiB here), a decoded audio frame (4.6 KiB per channel) -
+and on a GX6605S playing video with sound they flushed the cache about a
+hundred times a second; every flush is paid again in misses afterwards.
+Refilling the cache costs about as much as walking 64 KiB of 16-byte
+lines, so only ranges beyond that take the whole-cache path.
+
+--- a/arch/csky/mm/cachev1.c
++++ b/arch/csky/mm/cachev1.c
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2018 Hangzhou C-SKY Microsystems co.,ltd.
+
+ #include <linux/spinlock.h>
++#include <linux/sizes.h>
+ #include <asm/cache.h>
+ #include <abi/reg_ops.h>
+
+@@ -50,7 +51,12 @@ static void cache_op_range(
+ 	unsigned int val = value | CACHE_CLR | CACHE_OMS;
+ 	bool l2_sync;
+
+-	if (unlikely((end - start) >= PAGE_SIZE) ||
++	/*
++	 * A whole-cache operation drops every line; refilling them costs
++	 * about as much as walking 64 KiB of lines, so smaller ranges (DMA
++	 * syncs of sound buffers, audio frames) go line by line.
++	 */
++	if (unlikely((end - start) >= SZ_64K) ||
+ 	    unlikely(start < PAGE_OFFSET) ||
+ 	    unlikely(start >= PAGE_OFFSET + LOWMEM_LIMIT)) {
+ 		cache_op_all(value, l2);

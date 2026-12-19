@@ -1,0 +1,27 @@
+From: GX6605S port
+Subject: [PATCH] csky: abiv1: export dcache_wbinv_all
+
+On abiv1, flush_kernel_vmap_range() and invalidate_kernel_vmap_range() are
+inline and call dcache_wbinv_all(), which is not exported: modules that use
+them fail modpost, e.g.
+
+  ERROR: modpost: "dcache_wbinv_all"
+         [drivers/media/common/videobuf2/videobuf2-dma-contig.ko] undefined!
+
+Export it like cache_wbinv_range().
+---
+ arch/csky/mm/cachev1.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/csky/mm/cachev1.c b/arch/csky/mm/cachev1.c
+--- a/arch/csky/mm/cachev1.c
++++ b/arch/csky/mm/cachev1.c
+@@ -107,7 +107,8 @@ void dcache_wb_range(unsigned long start, unsigned long end)
+ void dcache_wbinv_all(void)
+ {
+ 	cache_op_all(DATA_CACHE|CACHE_CLR|CACHE_INV, 0);
+ }
++EXPORT_SYMBOL(dcache_wbinv_all);
+
+ void cache_wbinv_range(unsigned long start, unsigned long end)
+ {
