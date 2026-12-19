@@ -1,0 +1,19 @@
+--- a/bfd/elf32-csky.c	2026-12-17 22:57:08.916179653 +0300
++++ b/bfd/elf32-csky.c	2026-12-17 22:57:08.928179924 +0300
+@@ -4829,9 +4829,15 @@
+ 	      do_final_relocate = false;
+ 	      break;
+ 	    }
++	  /* A fixed-address executable resolves direct references to its own
++	     data at link time (copy relocs cover shared-library data). A PIE
++	     must not: the space for an R_CKCORE_RELATIVE was reserved in
++	     check_relocs, and skipping it left an R_CKCORE_NONE in .rela.dyn
++	     and an absolute address that is wrong once the image moves.  */
+ 	  if (r_symndx >= symtab_hdr->sh_info
+ 	      && h->non_got_ref
+-	      && bfd_link_executable (info))
++	      && bfd_link_executable (info)
++	      && !bfd_link_pic (info))
+ 	    break;
+ 
+ 	  if (r_symndx == 0 || (input_section->flags & SEC_ALLOC) == 0)

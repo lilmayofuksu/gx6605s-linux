@@ -52,6 +52,7 @@ fetch() {
 	if [ ! -d $BINUTILS ]; then
 		tar xf $BINUTILS.tar.xz
 		patch -d $BINUTILS -p1 < "$PATCHES/binutils-2.47-csky-v1-eh-frame-pcrel.patch"
+		patch -d $BINUTILS -p1 < "$PATCHES/binutils-2.47-csky-pie-relative.patch"
 	fi
 	if [ ! -d $GCC ]; then
 		tar xf $GCC.tar.xz
