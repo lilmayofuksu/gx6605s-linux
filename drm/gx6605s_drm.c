@@ -161,7 +161,16 @@ enum { GX_PROGRESSIVE, GX_TOP_FIRST, GX_BOTTOM_FIRST };
 #define VOUT_R88		0x4088
 #define VOUT_VSYNC_WIDTH	0x408c	/* lines */
 #define VOUT_HSYNC		0x4094	/* [23:16] width / 2, [15:0] front porch * 8 */
-#define VOUT_VSYNC_START	0x4098	/* [10:0] line */
+#define VOUT_VSYNC_START	0x4098	/* [10:0] line; interlaced: the top field's */
+/*
+ * Interlaced output (the vendor's "lcd_botline_ctl" / "lcd_botfield_ctl",
+ * GX3201 DVE table words 46/47): the bottom field's vsync line and its field
+ * control. Zero for progressive modes; with them zero an interlaced mode code
+ * puts out one 1125-line frame per vsync (1080p25 shaped), which no display
+ * takes.
+ */
+#define VOUT_VSYNC_BOT		0x409c
+#define VOUT_FIELD_BOT		0x40a0
 
 /* config block (0x0030a000), shared with other drivers: not claimed */
 #define CFG_CLOCK_DIV0		0x024	/* [5:0] video divider, 6 = ?, 7 = load, 8-10 sel, 11 reset */
@@ -218,6 +227,7 @@ struct gx_mode {
 	u8 clkctrl;		/* VOUT_CLK_CTRL[27:24] */
 	bool interlaced;	/* fields: the DVE makes the field timing itself */
 	u32 active, r44, r48, r88, vsync_start_line;
+	u32 vsync_bot, field_bot;	/* interlaced only (0: progressive) */
 };
 
 /* vendor-stack register values per format; vsync line measured (CEA) */
@@ -231,15 +241,21 @@ struct gx_mode {
 	.vsync_start_line = 0xbae8
 
 /*
- * 1080i: the box's firmware changes only the mode code, the pixel clock
- * (74.25 MHz) and the VPU ratio against 1080p (eCos video init traced in the
- * emulator); the line is the same as 1080p's. DRM convention for the
- * vertical values: frame lines, vsync 1084..1094.
+ * 1080i: mode code, pixel clock (74.25 MHz) and VPU ratio differ from 1080p
+ * (eCos video init traced in the emulator), and so do the field registers:
+ * the vendor SDK's GX3201 1080i DVE table has top/bottom field vsync lines
+ * 0x9a2e/0x123461 and field control 0x119464. Measured with the HDMI sniffer
+ * at 27 MHz, both vsync lines 2 lower give CEA-861 VIC 20/5 exactly: fields
+ * of 562.5 lines, 540 active, vsync 5, back porch 15, front porch 2 / 2.5,
+ * the second field's vsync from the middle of a line. The line is the same
+ * as 1080p's. DRM convention for the vertical values: frame lines, vsync
+ * 1084..1094.
  */
 #define GX_1080I .vdisplay = 1080, .vtotal = 1125, .vsync_start = 1084, .vsync_end = 1094, \
 	.hdisplay = 1920, .clock = 74250, .div = 15, .ratio = 0x30, .clkctrl = 5, \
 	.interlaced = true, \
-	.active = 0x0017683b, .r44 = 0x0015e331, .r48 = 0x0101f86b, .r88 = 0x2b57
+	.active = 0x0017683b, .r44 = 0x0015e331, .r48 = 0x0101f86b, .r88 = 0x2b57, \
+	.vsync_start_line = 0x9a2c, .vsync_bot = 0x12345f, .field_bot = 0x119464
 
 static const struct gx_mode gx_modes[] = {
 	{ GX_1080, .htotal = 2200, .hsync_start = 2008, .hsync_end = 2052, .code = 0x0e },
@@ -703,10 +719,11 @@ static void gx_vout_set(struct gx_drm *p, const struct gx_mode *g,
 	vwr(p, VOUT_HTOTAL, m->htotal - 1);
 	vwr(p, VOUT_HSYNC, ((m->hsync_end - m->hsync_start) / 2) << 16 |
 			   (m->hsync_start - m->hdisplay) * 8);
-	if (!g->interlaced) {
-		vwr(p, VOUT_VSYNC_START, g->vsync_start_line);
-		vwr(p, VOUT_VSYNC_WIDTH, m->vsync_end - m->vsync_start);
-	}
+	/* vertical: vsync per frame, or per field (DRM gives frame lines) */
+	vwr(p, VOUT_VSYNC_START, g->vsync_start_line);
+	vwr(p, VOUT_VSYNC_WIDTH, (m->vsync_end - m->vsync_start) / (g->interlaced ? 2 : 1));
+	vwr(p, VOUT_VSYNC_BOT, g->vsync_bot);
+	vwr(p, VOUT_FIELD_BOT, g->field_bot);
 	vwr(p, VOUT_ACTIVE, g->active);
 	vwr(p, VOUT_R44, g->r44);
 	vwr(p, VOUT_R48, g->r48);
