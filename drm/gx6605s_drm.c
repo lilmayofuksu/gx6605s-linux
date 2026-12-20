@@ -144,6 +144,16 @@ static uint pp_vphase = 0x00000800;
 module_param(pp_vphase, uint, 0644);
 MODULE_PARM_DESC(pp_vphase, "PP_V_PHASE in field mode: [14:0] one parity's phase, [30:16] the other's (4.12 lines)");
 #define SCAN_FIELD		BIT(11)
+/*
+ * A woven frame on an interlaced output: the PP takes one descriptor per
+ * output field and repeats the last, so a frame shows for the two fields from
+ * the one it is taken at. That must be the top field (the one whose vsync
+ * starts with a line), or each frame goes out bottom field first and motion
+ * steps back and forth.
+ */
+static int pp_ilace_top = 1;	/* the ticker in a slow-motion video: no step back */
+module_param(pp_ilace_top, int, 0644);
+MODULE_PARM_DESC(pp_ilace_top, "interlaced output: DVE field flag of the top field (0/1, -1 = don't lock)");
 
 enum { GX_PROGRESSIVE, GX_TOP_FIRST, GX_BOTTOM_FIRST };
 
@@ -1212,6 +1222,22 @@ static void gx_pp_atomic_update(struct drm_plane *plane, struct drm_atomic_state
 		if (pp_debug)
 			dev_info(p->dev, "field commit: scan %08x f %u q %u%s\n",
 				 vrd(p, VPU_SCAN_LINE), f, q, hold ? " HOLD" : "");
+		if (hold)
+			gx_pp_queue(p, p->last_y, p->last_c, p->last_pitch, p->last_flags);
+	} else if (p->out_ilace && !gx_pp_interlace(ps) && pp_ilace_top >= 0 && p->pp_on) {
+		/* woven frame, interlaced output: start on a top field (pp_ilace_top) */
+		unsigned int f, q;
+
+		do {
+			f = !!(vrd(p, VPU_SCAN_LINE) & SCAN_FIELD);
+			q = gx_pp_queued(p);
+		} while (f != !!(vrd(p, VPU_SCAN_LINE) & SCAN_FIELD));
+		bool hold = (f ^ ((q + 1) & 1)) != pp_ilace_top;
+
+		if (pp_debug)
+			dev_info(p->dev, "woven commit: scan %08x f %u q %u%s\n",
+				 vrd(p, VPU_SCAN_LINE), f, q, hold ? " HOLD" : "");
+		/* the previous frame one more field (the event waits for the new) */
 		if (hold)
 			gx_pp_queue(p, p->last_y, p->last_c, p->last_pitch, p->last_flags);
 	}
