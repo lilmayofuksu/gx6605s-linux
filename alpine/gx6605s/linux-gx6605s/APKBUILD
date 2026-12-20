@@ -7,8 +7,8 @@
 # /boot/boot.scr, which also reads optional settings from /boot/uEnv.txt.
 pkgname=linux-gx6605s
 pkgver=6.12.122
-_snap=20261220.1	# gx6605s-linux snapshot (alpine/mksnapshot.sh)
-pkgrel=1
+_snap=20261220.3	# gx6605s-linux snapshot (alpine/mksnapshot.sh)
+pkgrel=2
 pkgdesc="Linux kernel for the NationalChip GX6605S set-top box"
 url="https://github.com/lilmayofuksu/gx6605s-linux"
 arch="cskyv1"
@@ -80,5 +80,5 @@ package() {
 
 sha512sums="
 a9ea0bef1de80564f491695d913f8642914be614a7dd82326935e95b857efe665ac27f670da46856a27627d239afaa218c2704f0ec722462a97313d485accca5  linux-6.12.122.tar.xz
-fe368470f7e6b54aecdd16ea044646f156a6ab8c8571834dd72e2e1bd11014340a647a37211d7c364e2d6840ec8ad858924a1979bafe36fd810bef09df0159ff  gx6605s-linux-20261220.1.tar.gz
+5e4a269899c9bb956e344ea70af600bc333436c6015177ed6e8d3f75fea1f909a460d4925517c4dedaa3127ec347f680de408ff83cd7bf4c723602e6bc9e5463  gx6605s-linux-20261220.3.tar.gz
 "
