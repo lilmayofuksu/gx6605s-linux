@@ -1,0 +1,71 @@
+csky: fix static PIE (ld -static -pie)
+
+Two bugs in GOT handling for symbols that bind locally in a PIC link,
+both hit by every static PIE (Alpine's gcc links -static as static-pie):
+
+1. csky_elf_finish_dynamic_symbol read h->root.u.def for an undefined
+   weak symbol (u.def is not valid there) and crashed ld. Leave such a
+   GOT entry zero and emit R_CKCORE_NONE.
+
+2. csky_allocate_dynrelocs reserved no .rela.got slot for a hidden
+   undefined weak symbol, but the linker script may define it later
+   (PROVIDE_HIDDEN (__init_array_start = .) etc.) and it then gets an
+   R_CKCORE_RELATIVE. The unreserved records ran past .rela.got into
+   the GOT and the program crashed in __libc_start_init. In a PIC link
+   reserve a slot for every GOT entry; an unused one stays NONE.
+
+--- a/bfd/elf32-csky.c
++++ b/bfd/elf32-csky.c
+@@ -1784,12 +1784,19 @@
+ 	  if ((tls_type & GOT_TLS_GD) && indx != 0)
+ 	    htab->elf.srelgot->size += sizeof (Elf32_External_Rela);
+ 	}
+-      else if (((ELF_ST_VISIBILITY (h->other) == STV_DEFAULT
+-		 && !UNDEFWEAK_NO_DYNAMIC_RELOC (info, h))
+-		|| h->root.type != bfd_link_hash_undefweak)
+-	       && (bfd_link_pic (info)
+-		   || WILL_CALL_FINISH_DYNAMIC_SYMBOL (dyn, 0, h)
+-		   || h->plt.offset == (bfd_vma) -1))
++      else if ((((ELF_ST_VISIBILITY (h->other) == STV_DEFAULT
++		  && !UNDEFWEAK_NO_DYNAMIC_RELOC (info, h))
++		 || h->root.type != bfd_link_hash_undefweak)
++		&& (bfd_link_pic (info)
++		    || WILL_CALL_FINISH_DYNAMIC_SYMBOL (dyn, 0, h)
++		    || h->plt.offset == (bfd_vma) -1))
++	       /* In PIC, an undefined weak symbol that is not dynamic may
++		  still be defined later by the linker script
++		  (PROVIDE_HIDDEN (__init_array_start = .) and the like)
++		  and then gets an R_CKCORE_RELATIVE: reserve the slot.
++		  An unused one stays R_CKCORE_NONE; one too few overran
++		  .rela.got into the GOT (static PIE).  */
++	       || bfd_link_pic (info))
+ 	htab->elf.srelgot->size += sizeof (Elf32_External_Rela);
+     }
+   else
+@@ -2212,10 +2219,22 @@
+       if (bfd_link_pic (info) && SYMBOL_REFERENCES_LOCAL (info, h))
+ 	{
+ 	  BFD_ASSERT ((h->got.offset & 1) != 0);
+-	  rel.r_info = ELF32_R_INFO (0, R_CKCORE_RELATIVE);
+-	  rel.r_addend = (h->root.u.def.value
+-			  + h->root.u.def.section->output_offset
+-			  + h->root.u.def.section->output_section->vma);
++	  if (h->root.type != bfd_link_hash_defined
++	      && h->root.type != bfd_link_hash_defweak)
++	    {
++	      /* An undefined weak symbol resolved to zero (a static PIE):
++		 the GOT entry stays zero, no relocation (u.def is not
++		 valid for it).  */
++	      rel.r_info = ELF32_R_INFO (0, R_CKCORE_NONE);
++	      rel.r_addend = 0;
++	    }
++	  else
++	    {
++	      rel.r_info = ELF32_R_INFO (0, R_CKCORE_RELATIVE);
++	      rel.r_addend = (h->root.u.def.value
++			      + h->root.u.def.section->output_offset
++			      + h->root.u.def.section->output_section->vma);
++	    }
+ 	}
+       else
+ 	{

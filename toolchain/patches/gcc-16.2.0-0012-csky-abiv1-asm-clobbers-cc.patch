@@ -1,0 +1,46 @@
+csky abiv1: treat every inline asm as clobbering the condition bit
+
+C is bit 0 of PSR, and inline asm changes it all the time without saying
+so: compares, btsti, addc/subc, and PSR writes such as the kernel's
+arch_local_irq_restore ("mtcr %0, psr" with only a "memory" clobber), which
+put back the C of the moment interrupts were disabled. Since GCC 15,
+late-combine merges "subi; cmpnei" into "decne" ahead of such an asm, so the
+ABIV1 atomic_dec_and_test() (IRQs off, decrement, restore PSR, test) branched
+on the restored C: bio_put() freed bios still in use, and the kernel built
+with GCC 16 corrupted memory at boot. Old compilers never moved a compare
+across an asm. Implement TARGET_MD_ASM_ADJUST to add the clobber to all of
+them, as the x86 port does with its flags.
+
+--- a/gcc/config/csky/abiv1_csky.cc
++++ b/gcc/config/csky/abiv1_csky.cc
+@@ -346,6 +346,30 @@
+ #undef  TARGET_FUNCTION_OK_FOR_SIBCALL
+ #define TARGET_FUNCTION_OK_FOR_SIBCALL csky_function_ok_for_sibcall
+ 
++/* Implement TARGET_MD_ASM_ADJUST: every asm clobbers the condition bit.
++   C is bit 0 of PSR, and inline asm changes it all the time without saying
++   so: compares, btsti, addc/subc, and PSR writes such as the kernel's
++   arch_local_irq_restore ("mtcr %0, psr", only a "memory" clobber), which
++   put back the C of the moment interrupts were disabled.  Since GCC 15,
++   late-combine merges "subi; cmpnei" into "decne" ahead of such an asm, so
++   atomic_dec_and_test() branched on the restored C (bio_put freed live
++   bios).  Old compilers never moved a compare across an asm; treat C as
++   clobbered by all of them, as the x86 port does with its flags.  */
++static rtx_insn *
++csky_md_asm_adjust (vec<rtx> & /*outputs*/, vec<rtx> & /*inputs*/,
++		    vec<machine_mode> & /*input_modes*/,
++		    vec<const char *> & /*constraints*/, vec<rtx> & /*uses*/,
++		    vec<rtx> &clobbers, HARD_REG_SET &clobbered_regs,
++		    location_t /*loc*/)
++{
++  clobbers.safe_push (gen_rtx_REG (CCmode, CC_REG));
++  SET_HARD_REG_BIT (clobbered_regs, CC_REG);
++  return NULL;
++}
++
++#undef  TARGET_MD_ASM_ADJUST
++#define TARGET_MD_ASM_ADJUST csky_md_asm_adjust
++
+ struct gcc_target targetm = TARGET_INITIALIZER;
+ 
+ 

@@ -1,8 +1,8 @@
 diff --git a/linux-user/csky/cpu_loop.c b/linux-user/csky/cpu_loop.c
-index f3caa900..ddb0c913 100644
+index f3caa900..122459c1 100644
 --- a/linux-user/csky/cpu_loop.c
 +++ b/linux-user/csky/cpu_loop.c
-@@ -53,17 +53,15 @@ void cpu_loop(CPUCSKYState *env)
+@@ -53,19 +53,19 @@ void cpu_loop(CPUCSKYState *env)
              env->pc += 2;
              /*CLONE_SETTLS=0x8000 */
  #if defined(CONFIG_CSKY_KERNEL_4X)
@@ -13,6 +13,7 @@ index f3caa900..ddb0c913 100644
 +              here would clobber the parent thread's TLS.  */
              if(env->regs[1] == 244){
                  cpu_set_tls(env, env->regs[2]);
++                env->regs[2] = 0;    /* set_thread_area returns 0 */
                  break;
              }
  #else
@@ -23,8 +24,11 @@ index f3caa900..ddb0c913 100644
 +              here would clobber the parent thread's TLS.  */
              if(env->regs[1] == 218){
                  cpu_set_tls(env, env->regs[2]);
++                env->regs[2] = 0;    /* set_thread_area returns 0 */
                  break;
-@@ -82,17 +80,15 @@ void cpu_loop(CPUCSKYState *env)
+             }
+ #endif
+@@ -82,19 +82,19 @@ void cpu_loop(CPUCSKYState *env)
              env->pc += 4;
              /*two ways to set tls*/
  #if defined(CONFIG_CSKY_KERNEL_4X)
@@ -35,6 +39,7 @@ index f3caa900..ddb0c913 100644
 +               here would clobber the parent thread's TLS.  */
              if (env->regs[7] == 244) {
                  cpu_set_tls(env, env->regs[0]);
++                env->regs[0] = 0;    /* set_thread_area returns 0 */
                  break;
              }
  #else
@@ -45,8 +50,11 @@ index f3caa900..ddb0c913 100644
 +               here would clobber the parent thread's TLS.  */
              if(env->regs[7] == 218){
                  cpu_set_tls(env, env->regs[0]);
++                env->regs[0] = 0;    /* set_thread_area returns 0 */
                  break;
-@@ -112,22 +108,20 @@ void cpu_loop(CPUCSKYState *env)
+             }
+ #endif
+@@ -112,22 +112,20 @@ void cpu_loop(CPUCSKYState *env)
          case EXCP_CSKY_TRAP2:
  #if defined(TARGET_CSKYV1)
              env->pc += 2;
@@ -80,26 +88,65 @@ index f3caa900..ddb0c913 100644
              break;
          case EXCP_CSKY_TRAP3:
 diff --git a/linux-user/csky/signal.c b/linux-user/csky/signal.c
-index e584901c..b1d2d4aa 100644
+index e584901c..d0473d18 100644
 --- a/linux-user/csky/signal.c
 +++ b/linux-user/csky/signal.c
-@@ -210,15 +210,25 @@ setup_return(CPUCSKYState *env, struct target_sigaction *ka,
+@@ -29,7 +29,42 @@
+ #define CSKY_NGREG 35
+ #endif
+ 
+-#ifdef CONFIG_CSKY_KERNEL_4X
++#if defined(CONFIG_CSKY_KERNEL_4X) && defined(TARGET_CSKYV1)
++/* Mainline Linux, abiv1: struct sigcontext = struct pt_regs + struct user_fp */
++struct target_sigcontext {
++    abi_ulong  sc_tls;
++    abi_ulong  sc_lr;
++    abi_ulong  sc_pc;
++    abi_ulong  sc_sr;
++    abi_ulong  sc_usp;
++    abi_ulong  sc_orig_a0;
++    abi_ulong  sc_a0;
++    abi_ulong  sc_a1;
++    abi_ulong  sc_a2;
++    abi_ulong  sc_a3;
++    abi_ulong  sc_regs[10];     /* r6-r14, r1 */
++    abi_ulong  sc_vr[96];
++    abi_ulong  sc_fcr;
++    abi_ulong  sc_fesr;
++    abi_ulong  sc_fid;
++    abi_ulong  sc_reserved;
++};
++
++struct target_ucontext {
++    abi_ulong               tuc_flags;
++    abi_ulong               tuc_link;
++    target_stack_t          tuc_stack;
++    struct target_sigcontext tuc_mcontext;
++    target_sigset_t         tuc_sigmask;    /* mask last for extensibility */
++};
++
++struct rt_sigframe {
++    abi_long pad[3];
++    struct target_siginfo info;
++    struct target_ucontext uc;
++    uint16_t retcode[4];    /* no vDSO here: the rt_sigreturn code goes here */
++};
++#elif defined(CONFIG_CSKY_KERNEL_4X)
+ struct target_sigcontext {
+     abi_ulong  sc_mask;     /* old sigmask */
+     abi_ulong  sc_usp;      /* old user stack pointer */
+@@ -210,15 +245,20 @@ setup_return(CPUCSKYState *env, struct target_sigaction *ka,
      abi_ulong retcode;
      /* int err = 0; */
  
 +#if defined(TARGET_CSKYV1)
 +    /* Like the kernel (arch/csky/kernel/signal.c), ignore SA_RESTORER and
 +       return through the same code as the vDSO rt_sigreturn
-+       (abiv1/inc/abi/vdso.h): movi r1, 127; addi r1, (__NR_rt_sigreturn -
-+       127); trap 0.  The unwinder (libgcc linux-unwind.h) recognises
-+       signal frames by exactly this sequence.  */
++       (abiv1/inc/abi/vdso.h), which setup_sigtramp() puts in the sigtramp
++       page: the stack need not be executable.  The unwinder (libgcc
++       linux-unwind.h) recognises signal frames by exactly this sequence.  */
 +    if (1) {
-+        __put_user(0x6000 + (127 << 4) + 1, rc);
-+        __put_user(0x2000 + ((TARGET_NR_rt_sigreturn - 127 - 1) << 4) + 1,
-+                   rc + 1);
-+        __put_user(0x0008, rc + 2);
-+        __put_user(0x0008, rc + 3);
-+        retcode = rc_addr;
++        retcode = default_rt_sigreturn;
 +    } else
 +#endif
      if (ka->sa_flags & TARGET_SA_RESTORER) {
@@ -114,8 +161,157 @@ index e584901c..b1d2d4aa 100644
  #elif defined(TARGET_CSKYV2)
          __put_user(0xea07, rc);/* movi r7, xxx */
          __put_user(TARGET_NR_rt_sigreturn, rc + 1);
+@@ -237,6 +277,51 @@ setup_return(CPUCSKYState *env, struct target_sigaction *ka,
+     env->regs[15] = retcode;
+ }
+ 
++#if defined(TARGET_CSKYV1)
++static int rt_setup_ucontext(struct target_ucontext *uc, CPUCSKYState *env)
++{
++    struct target_sigcontext *sc = &uc->tuc_mcontext;
++    int i;
++
++    __put_user(env->tls_value, &sc->sc_tls);
++    __put_user(env->regs[15], &sc->sc_lr);
++    __put_user(env->pc, &sc->sc_pc);
++    __put_user(env->cp0.psr | env->psr_c, &sc->sc_sr);
++    __put_user(env->regs[0], &sc->sc_usp);
++    __put_user(env->regs[2], &sc->sc_orig_a0);
++    __put_user(env->regs[2], &sc->sc_a0);
++    __put_user(env->regs[3], &sc->sc_a1);
++    __put_user(env->regs[4], &sc->sc_a2);
++    __put_user(env->regs[5], &sc->sc_a3);
++    for (i = 0; i < 9; i++) {
++        __put_user(env->regs[i + 6], &sc->sc_regs[i]);
++    }
++    __put_user(env->regs[1], &sc->sc_regs[9]);
++    return 0;
++}
++
++static void rt_restore_ucontext(struct target_ucontext *uc, CPUCSKYState *env)
++{
++    struct target_sigcontext *sc = &uc->tuc_mcontext;
++    abi_ulong sr;
++    int i;
++
++    __get_user(env->regs[15], &sc->sc_lr);
++    __get_user(env->pc, &sc->sc_pc);
++    /* like the kernel, only the condition bit comes from user space */
++    __get_user(sr, &sc->sc_sr);
++    env->psr_c = sr & 1;
++    __get_user(env->regs[0], &sc->sc_usp);
++    __get_user(env->regs[2], &sc->sc_a0);
++    __get_user(env->regs[3], &sc->sc_a1);
++    __get_user(env->regs[4], &sc->sc_a2);
++    __get_user(env->regs[5], &sc->sc_a3);
++    for (i = 0; i < 9; i++) {
++        __get_user(env->regs[i + 6], &sc->sc_regs[i]);
++    }
++    __get_user(env->regs[1], &sc->sc_regs[9]);
++}
++#else
+ static int rt_setup_ucontext(struct target_ucontext *uc, CPUCSKYState *env)
+ {
+     struct target_sigcontext *sc =
+@@ -294,6 +379,7 @@ static void rt_restore_ucontext(struct target_ucontext *uc, CPUCSKYState *env)
+     env->psr_c &= 0x0001;
+     rt_restore_fpu_state(uc, env);
+ }
++#endif
+ 
+ #else
+ 
+@@ -638,13 +724,12 @@ void setup_rt_frame(int usig, struct target_sigaction *ka,
+         goto give_sigsegv;
+     }
+ 
+-    /* save pinfo */
+     info_addr = frame_addr + offsetof(struct rt_sigframe, info);
+-    __put_user(info_addr, &frame->pinfo);
+-
+-    /* save puc  */
+     uc_addr = frame_addr + offsetof(struct rt_sigframe, uc);
++#if !(defined(CONFIG_CSKY_KERNEL_4X) && defined(TARGET_CSKYV1))
++    __put_user(info_addr, &frame->pinfo);
+     __put_user(uc_addr, &frame->puc);
++#endif
+ 
+     /* save info */
+     tswap_siginfo(&frame->info, info);
+@@ -729,4 +814,24 @@ badframe:
+     return -QEMU_ESIGRETURN;
+ }
+ 
++void setup_sigtramp(abi_ulong sigtramp_page)
++{
++    uint16_t *tramp = lock_user(VERIFY_WRITE, sigtramp_page, 8, 0);
++    assert(tramp != NULL);
+ 
++#if defined(TARGET_CSKYV1)
++    /* as the kernel's vDSO: movi r1, 127; addi r1, NR - 127; trap 0 */
++    __put_user(0x6000 + (127 << 4) + 1, tramp + 0);
++    __put_user(0x2000 + ((TARGET_NR_rt_sigreturn - 127 - 1) << 4) + 1,
++               tramp + 1);
++    __put_user(0x0008, tramp + 2);
++    __put_user(0x0008, tramp + 3);
++#else
++    __put_user(0xea07, tramp + 0);      /* movi r7, NR */
++    __put_user(TARGET_NR_rt_sigreturn, tramp + 1);
++    __put_user(0xc000, tramp + 2);      /* trap 0 */
++    __put_user(0x2020, tramp + 3);
++#endif
++    default_rt_sigreturn = sigtramp_page;
++    unlock_user(tramp, sigtramp_page, 8);
++}
+diff --git a/linux-user/csky/syscall_nr.h b/linux-user/csky/syscall_nr.h
+index 66044ff8..fecb7ee5 100644
+--- a/linux-user/csky/syscall_nr.h
++++ b/linux-user/csky/syscall_nr.h
+@@ -160,7 +160,7 @@
+ #define TARGET_NR_rt_sigpending 136
+ #define TARGET_NR_rt_sigtimedwait 137
+ #define TARGET_NR_rt_sigqueueinfo 138
+-#define TARGET_NR_rt_sigreturn 173
++#define TARGET_NR_rt_sigreturn 139
+ #define TARGET_NR_setpriority 140
+ #define TARGET_NR_getpriority 141
+ #define TARGET_NR_reboot 142
+@@ -194,7 +194,7 @@
+ #define TARGET_NR_settimeofday 170
+ #define TARGET_NR_adjtimex 171
+ #define TARGET_NR_getpid 172
+-#define TARGET_NR_getppid 139
++#define TARGET_NR_getppid 173
+ #define TARGET_NR_getuid 174
+ #define TARGET_NR_geteuid 175
+ #define TARGET_NR_getgid 176
+diff --git a/linux-user/csky/target_signal.h b/linux-user/csky/target_signal.h
+index 050ee1e0..5b0a11ad 100644
+--- a/linux-user/csky/target_signal.h
++++ b/linux-user/csky/target_signal.h
+@@ -3,6 +3,6 @@
+ 
+ #include "../generic/signal.h"
+ 
+-#define TARGET_ARCH_HAS_SIGTRAMP_PAGE 0
++#define TARGET_ARCH_HAS_SIGTRAMP_PAGE 1
+ 
+ #endif /* RISCV_TARGET_SIGNAL_H */
+diff --git a/linux-user/csky/target_syscall.h b/linux-user/csky/target_syscall.h
+index b6bb4811..b79a4b01 100644
+--- a/linux-user/csky/target_syscall.h
++++ b/linux-user/csky/target_syscall.h
+@@ -66,7 +66,7 @@ struct target_pt_regs {
+     long            r0;
+ };
+ 
+-#define UNAME_MACHINE "cskyv2"
++#define UNAME_MACHINE "csky"  /* as the kernel (arch/csky UTS_MACHINE) */
+ 
+ #define UNAME_MINIMUM_RELEASE "2.6.32"
+ 
 diff --git a/linux-user/syscall.c b/linux-user/syscall.c
-index 9af0527c..4a5c5300 100644
+index 9af0527c..ec6779b5 100644
 --- a/linux-user/syscall.c
 +++ b/linux-user/syscall.c
 @@ -362,7 +362,7 @@ _syscall3(int, sys_sched_getaffinity, pid_t, pid, unsigned int, len,
@@ -167,6 +363,29 @@ index 9af0527c..4a5c5300 100644
              uint32_t size;
              int zeroed;
              if (arg2 == 0) {
+@@ -12445,7 +12445,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+ 
+ #ifdef TARGET_NR_fadvise64_64
+     case TARGET_NR_fadvise64_64:
+-#if defined(TARGET_PPC) || defined(TARGET_XTENSA)
++#if defined(TARGET_PPC) || defined(TARGET_XTENSA) || defined(TARGET_CSKYV1)
+         /* 6 args: fd, advice, offset (high, low), len (high, low) */
+         ret = arg2;
+         arg2 = arg3;
+diff --git a/linux-user/user-internals.h b/linux-user/user-internals.h
+index c63ef45f..6c34b91a 100644
+--- a/linux-user/user-internals.h
++++ b/linux-user/user-internals.h
+@@ -164,6 +164,9 @@ static inline int regpairs_aligned(CPUArchState *cpu_env, int num)
+ static inline int regpairs_aligned(CPUArchState *cpu_env, int num) { return 1; }
+ #elif defined(TARGET_HEXAGON)
+ static inline int regpairs_aligned(CPUArchState *cpu_env, int num) { return 1; }
++#elif defined(TARGET_CSKYV1)
++/* C-SKY ABIv1 passes 64-bit arguments in even register pairs */
++static inline int regpairs_aligned(CPUArchState *cpu_env, int num) { return 1; }
+ #else
+ static inline int regpairs_aligned(CPUArchState *cpu_env, int num) { return 0; }
+ #endif
 diff --git a/target/csky/cpu-param.h b/target/csky/cpu-param.h
 index 80554cc0..3ce4d637 100644
 --- a/target/csky/cpu-param.h

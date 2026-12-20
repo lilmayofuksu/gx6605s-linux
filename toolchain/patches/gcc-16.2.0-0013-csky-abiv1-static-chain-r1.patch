@@ -1,0 +1,45 @@
+csky abiv1: r1, the static chain, is not live past the function's entry
+
+ABIV1 passes the static chain of nested functions in r1, the ABI's scratch
+register, which the compiler keeps fixed and the assembler uses: in PIC
+code (-pic, also for PIE since 0010) gas widens an out-of-range jbt/jbf/jbr
+into "bsr; lrw r1, disp; addu r1, r15; jmp r1", so r1 is destroyed on the
+taken edge of every branch it cannot reach. Passes treat fixed registers as
+stable: GCC 15's late-combine deletes the entry copy of the chain into a
+pseudo and reads r1 itself wherever the chain is used, after any number of
+branches (regcprop and cse can do the same). A nested function whose chain
+is used after a branch of more than 2 KB then read its parent's variables
+through the branch target address. GCC 6 never did this.
+
+Mark r1 dead right after the copy, with an empty volatile asm that clobbers
+it: unlike a bare CLOBBER, dead code elimination after register allocation
+and reload do not delete it.
+
+--- a/gcc/function.cc
++++ b/gcc/function.cc
+@@ -5254,6 +5254,25 @@
+ 	  SET_DECL_VALUE_EXPR (parm, saved_static_chain_decl);
+ 	  DECL_HAS_VALUE_EXPR_P (parm) = 1;
+ 	}
++
++      /* A fixed static chain register (C-SKY ABIV1's r1) may be one that
++	 the assembler uses behind the compiler's back: gas expands an
++	 out-of-range branch through r1 in PIC code.  Passes treat fixed
++	 registers as stable and would put r1 back in place of LOCAL
++	 anywhere in the function (late-combine, cse, regcprop), so say
++	 that its value ends here.  An empty volatile asm that clobbers it,
++	 not a bare CLOBBER: dead code elimination after register
++	 allocation deletes those (and reload deletes them all).  */
++      if (REG_P (chain) && fixed_regs[REGNO (chain)])
++	{
++	  rtx body = gen_rtx_ASM_INPUT_loc (VOIDmode, "",
++					    DECL_SOURCE_LOCATION (parm));
++	  MEM_VOLATILE_P (body) = 1;
++	  emit_insn (gen_rtx_PARALLEL (VOIDmode,
++				       gen_rtvec (2, body,
++						  gen_rtx_CLOBBER (VOIDmode,
++								   chain))));
++	}
+     }
+ 
+   /* The following was moved from init_function_start.

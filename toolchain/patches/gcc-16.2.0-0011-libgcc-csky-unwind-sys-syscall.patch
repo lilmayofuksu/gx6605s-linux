@@ -1,0 +1,22 @@
+From: GX6605S port
+Subject: [PATCH] libgcc: csky: __NR_rt_sigreturn from <sys/syscall.h>
+
+linux-unwind.h took __NR_rt_sigreturn from the kernel's <asm/unistd.h>,
+which a cross toolchain's sysroot may not have yet when libgcc is built
+(Alpine's bootstrap installs linux-headers for the target later). The C
+library's <sys/syscall.h> has it (musl, uClibc-ng and glibc).
+---
+--- a/libgcc/config/csky/linux-unwind.h
++++ b/libgcc/config/csky/linux-unwind.h
+@@ -29,7 +29,10 @@
+    appropriately.  See unwind-dw2.c for the structs.  */
+ 
+ #include <signal.h>
+-#include <asm/unistd.h>
++/* __NR_rt_sigreturn from the C library rather than the kernel headers
++   (<asm/unistd.h>), which a cross toolchain's sysroot may not have yet when
++   libgcc is built (musl's own <sys/syscall.h> has the numbers).  */
++#include <sys/syscall.h>
+ 
+ #define TRAP0_V1 0x0008
+ #define MOVI_R1_119_V1 (0x6000 + (119 << 4) + 1)

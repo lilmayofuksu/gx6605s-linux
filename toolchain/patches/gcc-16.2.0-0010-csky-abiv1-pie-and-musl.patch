@@ -1,0 +1,102 @@
+From: GX6605S port
+Subject: [PATCH] csky abiv1: PIE fixes; csky-linux-musl
+
+gas widens an out-of-range jbr/jbt/jbf into jmpi through an absolute
+literal unless it runs with -pic: in position-independent code that is a
+text relocation. The driver passed -pic for -fpic/-fPIC only, so PIE
+functions longer than the 2 KB branch range got text relocations (which
+musl's dynamic linker does not apply to the main program). Use
+FPIE_OR_FPIC_SPEC, which also covers --enable-default-pie.
+
+The abiv1 STARTFILE_SPEC/ENDFILE_SPEC chose Scrt1.o and crtbeginS.o only
+for an explicit -pie, so a default-PIE compiler linked the non-PIC crt1.o
+and crtbegin.o (text relocations again). Use gnu-user.h's, which test
+PIE_SPEC and also handle -static-pie.
+
+Exception-handling data used absolute pointers (no
+ASM_PREFERRED_EH_DATA_FORMAT for V1): the personality routine's address in
+.eh_frame was a relocation in a read-only segment of every PIC/PIE C++
+object, libstdc++.so included. Use ABIV2's pc-relative/indirect encoding
+(gas emits pc-relative .eh_frame data for V1 with the binutils fix).
+
+Add the csky-*-linux-musl* target (dynamic linker
+/lib/ld-musl-cskyv1.so.1, .init_array).
+---
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -1809,6 +1809,10 @@
+ 			tm_defines="$tm_defines DEFAULT_LIBC=LIBC_UCLIBC"
+ 			default_use_cxa_atexit=no
+ 			;;
++		    csky-*-linux-musl*)
++			tm_defines="$tm_defines DEFAULT_LIBC=LIBC_MUSL"
++			gcc_cv_initfini_array=yes
++			;;
+ 		    *)
+ 			echo "Unknown target $target"
+ 			exit 1
+--- a/gcc/config/csky/abiv1_csky.h
++++ b/gcc/config/csky/abiv1_csky.h
+@@ -105,6 +105,14 @@
+ #define CSKY_EH_STACKADJ_REGNUM  4
+ #define EH_RETURN_STACKADJ_RTX  gen_rtx_REG (SImode, CSKY_EH_STACKADJ_REGNUM)
+ 
++/* Exception-handling data pc-relative (as for ABIV2), through an indirect
++   word for global symbols: absolute pointers in .eh_frame (the personality
++   routine) are relocations in a read-only segment, a text relocation in
++   every PIC/PIE C++ object (gas emits pc-relative .eh_frame data for V1
++   with the binutils .eh_frame fix).  */
++#define ASM_PREFERRED_EH_DATA_FORMAT(CODE, GLOBAL) \
++  (((GLOBAL) ? DW_EH_PE_indirect : 0) | DW_EH_PE_pcrel | DW_EH_PE_sdata4)
++
+ /******************************************************************
+  *               Run-time Target Specification                    *
+  ******************************************************************/
+--- a/gcc/config/csky/csky-abiv1-linux-elf.h
++++ b/gcc/config/csky/csky-abiv1-linux-elf.h
+@@ -2,14 +2,10 @@
+  *               Run-time Target Specification                    *
+  ******************************************************************/
+ 
+-#undef STARTFILE_SPEC
+-#define STARTFILE_SPEC                                                        \
+-  "%{!shared: %{pg|p|profile:gcrt1.o%s;pie:Scrt1.o%s;:crt1.o%s}}              \
+-  crti.o%s %{static:crtbeginT.o%s;shared|pie:crtbeginS.o%s;:crtbegin.o%s}"
+-
+-#undef ENDFILE_SPEC
+-#define ENDFILE_SPEC \
+-  "%{shared|pie:crtendS.o%s;:crtend.o%s} crtn.o%s"
++/* STARTFILE_SPEC and ENDFILE_SPEC are gnu-user.h's: they pick Scrt1.o and
++   crtbeginS.o/crtendS.o for PIE through PIE_SPEC, which also matches with
++   --enable-default-pie (no -pie on the command line), and handle
++   -static-pie.  */
+ 
+ #undef CC1_SPEC
+ #define CC1_SPEC  \
+@@ -18,12 +14,16 @@
+    %{profile:-p}  \
+   "
+ 
++/* -pic makes gas widen out-of-range jbr/jbt/jbf pc-relatively; without
++   it they become jmpi through an absolute literal, a text relocation in
++   PIC code. PIE code needs it as much as PIC (FPIE_OR_FPIC_SPEC also
++   covers a default-PIE compiler, where no -fPIE is on the command line). */
+ #undef ASM_SPEC
+ #define ASM_SPEC                \
+   "%{mbig-endian:-mbig-endian}  \
+   %{EB:-EB}                     \
+   %{EL:-EL}                     \
+-  %{fpic|fPIC:-pic}             \
++  %{" FPIE_OR_FPIC_SPEC ":-pic} \
+   %{mcpu=*:-mcpu=%*}            \
+   %{march=*:-march=%*}          \
+   %{mhard-float:-mhard-float}   \
+@@ -37,6 +37,8 @@
+   "
+ 
+ #define GLIBC_DYNAMIC_LINKER  "/lib/ld.so.1"
++#undef MUSL_DYNAMIC_LINKER
++#define MUSL_DYNAMIC_LINKER   "/lib/ld-musl-cskyv1.so.1"
+ 
+ #define LINUX_TARGET_LINK_SPEC  "%{h*} %{version:-v}            \
+    %{b}                                                         \
