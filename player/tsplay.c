@@ -37,8 +37,8 @@
  *               this much; for a sink that delays sound more than picture)
  *   -O          audio through compress offload (-d: its device, default
  *               /dev/snd/comprC1D0)
- *   -b n        capture buffers beyond the decoder's minimum (default 1;
- *               more only fit for SD: 1080 frames take 3.5 MB of CMA each)
+ *   -b n        capture buffers beyond the decoder's minimum (default 1, if
+ *               free memory allows: 1080 frames take 3.5 MB of CMA each)
  *   -t file     event trace: time, I(nput)/D(ecoded)/P(resented)/F(lip)/
  *               X (dropped), PTS and clock in ms from the first PTS
  *   -c          keep the console (OSD) on top
@@ -98,9 +98,10 @@
 #define CAPT V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
 #define OUTT V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE
 /*
- * Memory: the box has 51 MB, 40 MB of it CMA, where 1080 H.264 takes 9 x
- * 3.5 MB of capture buffers (+ the decoders' rings); what is left for the
- * kernel, page cache and this program is ~10 MB. Buffers stay small: the
+ * Memory: the box has 51 MB, 40 MB of it CMA, where 1080 H.264 takes 8 or 9
+ * x 3.5 MB of capture buffers (+ the decoders' rings); what is left for the
+ * kernel, page cache and this program is ~10 MB (see free_cma and
+ * capture_fit for how the buffers are made room for). Buffers stay small: the
  * video decoder's 1 MB ring holds most of the video ahead, the audio
  * decoder's 64 KiB ring seconds of audio.
  */
@@ -812,6 +813,36 @@ static uint32_t prop_id(uint32_t obj, uint32_t type, const char *name, uint64_t 
 	exit(1);
 }
 
+static void modeset(struct drm_mode_modeinfo *m);
+
+/*
+ * The connector's preferred mode (else its first one). For a display
+ * nothing has switched on yet: without the DRM console (fbdev emulation off,
+ * which gives its 4 MB back to the system) no mode is set at boot.
+ */
+static int preferred_mode(struct drm_mode_modeinfo *out)
+{
+	struct drm_mode_get_connector gc = { .connector_id = conn_id };
+	struct drm_mode_modeinfo modes[64];
+	unsigned int i;
+
+	dio(DRM_IOCTL_MODE_GETCONNECTOR, &gc, "GETCONNECTOR");
+	if (gc.connection != 1 || !gc.count_modes)
+		return 0;
+	if (gc.count_modes > 64)
+		gc.count_modes = 64;
+	gc.modes_ptr = (uintptr_t)modes;
+	gc.count_props = gc.count_encoders = 0;
+	dio(DRM_IOCTL_MODE_GETCONNECTOR, &gc, "GETCONNECTOR");
+	*out = modes[0];
+	for (i = 0; i < gc.count_modes; i++)
+		if (modes[i].type & DRM_MODE_TYPE_PREFERRED) {
+			*out = modes[i];
+			break;
+		}
+	return 1;
+}
+
 static void drm_init(void)
 {
 	struct drm_set_client_cap cap = { DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1 };
@@ -838,13 +869,17 @@ static void drm_init(void)
 	gc.crtc_id = crtc_id;
 	dio(DRM_IOCTL_MODE_GETCRTC, &gc, "GETCRTC");
 	if (!gc.mode_valid) {
-		fprintf(stderr, "CRTC not active\n");
-		exit(1);
+		if (!preferred_mode(&gc.mode)) {
+			fprintf(stderr, "display off and no display connected\n");
+			exit(1);
+		}
+		modeset(&gc.mode);	/* sets crtc_w/h, period */
+	} else {
+		crtc_w = gc.mode.hdisplay;
+		crtc_h = gc.mode.vdisplay;
+		period = (tb_t)gc.mode.htotal * gc.mode.vtotal * (TB / 1000) / gc.mode.clock /
+			 (gc.mode.flags & DRM_MODE_FLAG_INTERLACE ? 2 : 1);
 	}
-	crtc_w = gc.mode.hdisplay;
-	crtc_h = gc.mode.vdisplay;
-	period = (tb_t)gc.mode.htotal * gc.mode.vtotal * (TB / 1000) / gc.mode.clock /
-		 (gc.mode.flags & DRM_MODE_FLAG_INTERLACE ? 2 : 1);
 	dio(DRM_IOCTL_MODE_GETPLANERESOURCES, &pr, "GETPLANERESOURCES");
 	if (pr.count_planes > 8)
 		pr.count_planes = 8;
@@ -1150,6 +1185,75 @@ static void video_feed(void)
 	}
 }
 
+/*
+ * Make room in CMA before taking ~30 MB of it (root only; harmless
+ * otherwise). Page cache and program pages in the CMA area have to move
+ * out to the ~11 MB of normal memory, which the kernel mostly fills: with
+ * a few MB of page cache in CMA (a box that has been up a while) the
+ * migration ran normal memory dry and the OOM killer killed this program
+ * in REQBUFS, or the system crawled for a minute before playback got
+ * going. Dropping the clean page cache (and compacting) first leaves
+ * almost nothing to move.
+ */
+static void free_cma(void)
+{
+	static const char *const knobs[][2] = {
+		{ "/proc/sys/vm/drop_caches", "3" },
+		{ "/proc/sys/vm/compact_memory", "1" },
+	};
+	unsigned int i;
+
+	sync();
+	for (i = 0; i < sizeof(knobs) / sizeof(knobs[0]); i++) {
+		int fd = open(knobs[i][0], O_WRONLY);
+
+		if (fd < 0)
+			continue;
+		if (write(fd, knobs[i][1], 1) < 0)
+			;
+		close(fd);
+	}
+}
+
+/* a /proc/meminfo field in kB, -1 if not found */
+static long meminfo_kb(const char *field)
+{
+	char line[128];
+	size_t n = strlen(field);
+	long kb = -1;
+	FILE *f = fopen("/proc/meminfo", "r");
+
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f))
+		if (!strncmp(line, field, n) && line[n] == ':') {
+			kb = strtol(line + n + 1, NULL, 10);
+			break;
+		}
+	fclose(f);
+	return kb;
+}
+
+/*
+ * How many capture buffers of `size` bytes the system can give up. They
+ * come from CMA; whatever else sits there (page cache, program pages) moves
+ * to free memory elsewhere, so the budget is the free memory as a whole,
+ * less a reserve for the kernel's watermarks, the decoder's own buffers and
+ * this program. 1080 H.264: 8 buffers need ~33 MB free, 9 ~36 MB.
+ */
+#define MEM_RESERVE_KB (4 * 1024)
+
+static int capture_fit(unsigned int size)
+{
+	long kb = meminfo_kb("MemFree");
+	unsigned long per = (size + 0xffff) & ~0xffffUL;	/* CMA 64 KB alignment */
+
+	if (kb < 0 || !per)
+		return MAXCAP;
+	kb -= MEM_RESERVE_KB;
+	return kb > 0 ? (int)((unsigned long)kb * 1024 / per) : 0;
+}
+
 static void setup_capture(void)
 {
 	struct v4l2_format f = { .type = CAPT };
@@ -1157,7 +1261,7 @@ static void setup_capture(void)
 	struct v4l2_requestbuffers rb = { .type = CAPT, .memory = V4L2_MEMORY_MMAP };
 	struct v4l2_selection sel = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
 				      .target = V4L2_SEL_TGT_COMPOSE };
-	int i, type = CAPT, want;
+	int i, type = CAPT, want, fit;
 
 	vio(VIDIOC_G_FMT, &f, "G_FMT cap");
 	vio(VIDIOC_G_CTRL, &c, "G_CTRL");
@@ -1168,31 +1272,34 @@ static void setup_capture(void)
 	capstride = f.fmt.pix_mp.plane_fmt[0].bytesperline;
 	/*
 	 * The decoder's minimum (its frame store + 2: on screen, in flight)
-	 * + extra_cap decoded ahead. 1080 H.264 needs 8: 9 fit in CMA next
-	 * to the other buffers, 10 leave the system none and it thrashes.
-	 * Clean page cache in CMA can be in the way: drop it once (root
-	 * only) before settling for fewer.
+	 * + extra_cap decoded ahead. 1080 H.264 needs 8; a 9th fits only
+	 * when little else is in memory. Make room first (free_cma), take
+	 * the extra buffers only if they fit (capture_fit), and stop here
+	 * if not even the minimum does: asking anyway runs the box out of
+	 * memory and the OOM killer takes its services down with us.
 	 */
+	free_cma();
 	want = c.value + extra_cap;
+	fit = capture_fit(f.fmt.pix_mp.plane_fmt[0].sizeimage);
+	if (fit < c.value) {
+		fprintf(stderr, "video: not enough free memory for the decoder's %d buffers of %u KB "
+			"(%ld KB free)\n", c.value, f.fmt.pix_mp.plane_fmt[0].sizeimage / 1024,
+			meminfo_kb("MemFree"));
+		exit(1);
+	}
+	if (want > fit)
+		want = fit;
 	for (i = 0; ; i++) {
 		rb.count = want;
 		if (!ioctl(vfd, VIDIOC_REQBUFS, &rb))
 			break;
 		if (errno != ENOMEM || i == 12)
 			die("REQBUFS cap");
-		if (i == 0) {
-			int fd = open("/proc/sys/vm/drop_caches", O_WRONLY);
-
-			sync();
-			if (fd >= 0) {
-				if (write(fd, "1", 1) < 0)
-					;
-				close(fd);
-			}
-		} else if (want > c.value) {
+		if (want > c.value) {
 			want--;
 		} else {
 			usleep(200000);
+			free_cma();
 		}
 	}
 	ncap = rb.count > MAXCAP ? MAXCAP : rb.count;
