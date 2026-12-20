@@ -1,0 +1,50 @@
+#!/bin/sh
+# gx-update-uboot [image]: write a U-Boot flash image (SPL + U-Boot, the
+# u-boot-gx6605s-flash.bin that U-Boot's "run update_uboot" takes as well)
+# to the boot flash from Linux, after the same checks: the boot ROM magic
+# 0x55aa55aa at 0, and a U-Boot image at 0x1000 whose header and data CRCs
+# hold. The partition's old contents go to /boot first; only the 4 KB blocks
+# that differ are rewritten (flashcp -p), then everything is compared.
+#   default image: /boot/u-boot-gx6605s-flash.bin
+set -e
+img=${1:-/boot/u-boot-gx6605s-flash.bin}
+backup=/boot/u-boot-flash-before-update.bin
+
+die() { echo "gx-update-uboot: $*" >&2; exit 1; }
+
+# the 32-bit word at offset $2 of file $1 in hex, bytes in file order
+be32() { od -An -tx1 -j "$2" -N4 "$1" | tr -d ' \n'; }
+# zlib CRC-32 of stdin in hex: gzip ends with it (little-endian)
+crc32() { gzip -c | tail -c 8 | od -An -tx1 -N4 | awk '{print $4 $3 $2 $1}'; }
+
+[ -r "$img" ] || die "cannot read $img"
+part=$(awk '$4 == "\"u-boot\"" {sub(":", "", $1); print $1}' /proc/mtd)
+[ -n "$part" ] || die 'no "u-boot" partition in /proc/mtd (kernel without the SPI flash driver?)'
+mtd=/dev/$part
+psize=$(awk -v p="$part:" '$1 == p {print $2}' /proc/mtd)
+size=$(wc -c < "$img")
+[ "$size" -le $((0x$psize)) ] || die "$img ($size bytes) is larger than $mtd"
+
+# boot ROM header (the 32-bit word 0x55aa55aa, little-endian)
+[ "$(be32 "$img" 0)" = aa55aa55 ] || die "$img: no boot ROM magic at 0"
+# U-Boot legacy image header at 0x1000: magic, header CRC, size, data CRC
+h=4096
+[ "$(be32 "$img" $h)" = 27051956 ] || die "$img: no U-Boot image header at 0x1000"
+hcrc=$(be32 "$img" $((h + 4)))
+dsize=$((0x$(be32 "$img" $((h + 12)))))
+dcrc=$(be32 "$img" $((h + 24)))
+calc=$({ dd if="$img" bs=1 skip=$h count=4 2>/dev/null; printf '\0\0\0\0'
+	dd if="$img" bs=1 skip=$((h + 8)) count=56 2>/dev/null; } | crc32)
+[ "$calc" = "$hcrc" ] || die "$img: bad header CRC ($calc, header says $hcrc)"
+[ $((h + 64 + dsize)) -le "$size" ] || die "$img: truncated"
+calc=$(tail -c +$((h + 65)) "$img" | head -c "$dsize" | crc32)
+[ "$calc" = "$dcrc" ] || die "$img: bad data CRC ($calc, header says $dcrc)"
+name=$(dd if="$img" bs=1 skip=$((h + 32)) count=32 2>/dev/null | tr -d '\0')
+echo "$img: $size bytes, \"$name\", CRCs OK"
+
+cat "$mtd" > "$backup"
+echo "saved $mtd (\"u-boot\") to $backup"
+flashcp -p "$img" "$mtd"
+cmp -n "$size" "$img" "$mtd" ||
+	die "VERIFY FAILED: $mtd differs from $img (old contents: $backup)"
+echo "written and verified; the new U-Boot runs from the next boot"

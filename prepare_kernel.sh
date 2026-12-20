@@ -109,6 +109,22 @@ mv drivers/media/rc/Kconfig.new drivers/media/rc/Kconfig
 echo 'obj-$(CONFIG_IR_GX6605S) += gx6605s-ir.o' >> drivers/media/rc/Makefile
 echo "added gx6605s-ir"
 
+# SPI controller of the boot flash (U-Boot updates and its environment)
+cp "$SRC/spi/spi-gx6605s.c" drivers/spi/
+awk '/^config SPI_GXP$/ && !done {
+	print "config SPI_GX6605S"
+	print "\ttristate \"NationalChip GX6605S SPI controller\""
+	print "\tdepends on CSKY || COMPILE_TEST"
+	print "\tdepends on HAS_IOMEM && OF"
+	print "\thelp"
+	print "\t  The SPI controller of NationalChip GX6605S set-top-box SoCs,"
+	print "\t  which holds the boot flash."
+	print ""
+	done = 1 }
+	{ print }' drivers/spi/Kconfig > drivers/spi/Kconfig.new
+mv drivers/spi/Kconfig.new drivers/spi/Kconfig
+echo 'obj-$(CONFIG_SPI_GX6605S) += spi-gx6605s.o' >> drivers/spi/Makefile
+echo "added spi-gx6605s"
 # DVB-S/S2 front end + demux (gx6605s-dvb) and the AV2018 tuner (av201x)
 sh "$SRC/dvb/apply_dvb.sh" "$DEST" "$SRC/dvb" >/dev/null
 echo "added gx6605s-dvb + av201x"
