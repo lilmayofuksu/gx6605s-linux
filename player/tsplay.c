@@ -1240,9 +1240,9 @@ static long meminfo_kb(const char *field)
  * to free memory elsewhere, so the budget is the free memory as a whole
  * (measured here, after the decoders took their rings), less a reserve
  * above the kernel's watermarks (high: 1.35 MB on the box) for what is
- * allocated while playing. 1080 H.264: 8 buffers need ~31 MB free, 9 ~34.5.
+ * allocated while playing. 1080 H.264: 8 buffers need ~30.7 MB free, 9 ~34.
  */
-#define MEM_RESERVE_KB 2560
+#define MEM_RESERVE_KB 2048
 
 static int capture_fit(unsigned int size)
 {
