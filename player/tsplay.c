@@ -1237,11 +1237,12 @@ static long meminfo_kb(const char *field)
 /*
  * How many capture buffers of `size` bytes the system can give up. They
  * come from CMA; whatever else sits there (page cache, program pages) moves
- * to free memory elsewhere, so the budget is the free memory as a whole,
- * less a reserve for the kernel's watermarks, the decoder's own buffers and
- * this program. 1080 H.264: 8 buffers need ~33 MB free, 9 ~36 MB.
+ * to free memory elsewhere, so the budget is the free memory as a whole
+ * (measured here, after the decoders took their rings), less a reserve
+ * above the kernel's watermarks (high: 1.35 MB on the box) for what is
+ * allocated while playing. 1080 H.264: 8 buffers need ~31 MB free, 9 ~34.5.
  */
-#define MEM_RESERVE_KB (4 * 1024)
+#define MEM_RESERVE_KB 2560
 
 static int capture_fit(unsigned int size)
 {
