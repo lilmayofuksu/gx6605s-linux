@@ -1,0 +1,23 @@
+#!/bin/sh
+# GX6605S defaults, set once on first install (later changes are left alone).
+
+# consoles: serial ttyS0 + HDMI tty1 only
+sed -i -e 's|^#ttyS0::respawn:.*|ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100|' \
+	-e '/^tty[2-6]::/d' /etc/inittab
+grep -q '^ttyS0::' /etc/inittab ||
+	echo 'ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100' >> /etc/inittab
+
+# gx6605s-wdt: reset when not fed for 60 s (the driver's maximum is 65 s)
+grep -q '^WATCHDOG_DEV="/' /etc/conf.d/watchdog 2>/dev/null ||
+	printf 'WATCHDOG_OPTS="-T 60 -t 10"\nWATCHDOG_DEV="/dev/watchdog"\n' > /etc/conf.d/watchdog
+
+# No mdev/hwdrivers: devtmpfs makes the device nodes and modules-load.d
+# loads the drivers (their device scan took 11 s). devfs provides "dev"
+# then (the watchdog service needs it). No RTC: swclock.
+grep -q '^rc_provide="dev"' /etc/conf.d/devfs 2>/dev/null ||
+	echo 'rc_provide="dev"' >> /etc/conf.d/devfs
+for s in devfs dmesg sysfs; do rc-update -q add $s sysinit; done
+for s in modules sysctl hostname bootmisc syslog swclock; do rc-update -q add $s boot; done
+for s in netwatch sshd ntpd watchdog panel; do rc-update -q add $s default; done
+for s in mount-ro killprocs savecache; do rc-update -q add $s shutdown; done
+exit 0

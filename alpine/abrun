@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run a command in the cskyv1 Alpine build container, home = ~/alpine/home
+# (aports, packages, keys, the cskyv1 sysroot). Interactive with no args.
+exec docker run --rm -i $( [ -t 0 ] && echo -t ) \
+	-v "$HOME/alpine/home:/home/builder" \
+	alpine-abuild-cskyv1 sh -c 'sudo cp ~/.config/abuild/*.pub /etc/apk/keys/ 2>/dev/null; cd ~; exec "$@"' sh "${@:-sh}"

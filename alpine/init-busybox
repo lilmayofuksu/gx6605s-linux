@@ -1,0 +1,23 @@
+#!/old-busybox/bin/busybox sh
+# Boot the old BusyBox system kept in /old-busybox after Alpine took over the
+# stick's root: kernel argument init=/sbin/init-busybox, e.g. /boot/uEnv.txt
+#   bootkernel=/boot/uImage.busybox
+#   bootargs_extra=init=/sbin/init-busybox
+# /old-busybox becomes / (pivot_root) and its init runs as PID 1; the stick's
+# root stays mounted at /media/stick. Runs on the old system's static busybox
+# (nothing of Alpine's is needed).
+BB=/old-busybox/bin/busybox
+B=/old-busybox
+fail() {
+	echo "init-busybox: $*; starting Alpine" > /dev/console
+	exec /sbin/init
+}
+[ -x $B/sbin/init ] || fail "no $B/sbin/init"
+# the mount points stayed with the new root when Alpine took over
+$BB mkdir -p $B/dev $B/proc $B/sys $B/run $B/tmp && $BB chmod 1777 $B/tmp
+$BB mount --bind $B $B || fail "bind mount"
+$BB mount -t devtmpfs devtmpfs $B/dev 2>/dev/null
+$BB mkdir -p $B/media/stick
+cd $B && $BB pivot_root . media/stick || { $BB umount $B/dev $B; fail "pivot_root"; }
+# from here /old-busybox is / : its busybox is /bin/busybox
+exec /bin/busybox chroot . /sbin/init "$@" < dev/console > dev/console 2>&1

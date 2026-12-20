@@ -1,0 +1,6 @@
+# GX6605S drivers built as modules: video decoder (V4L2 mem2mem), audio
+# decoder (/dev/gxadec + compress offload), IR receiver. The front panel
+# driver (fd650) is loaded by the panel service.
+gx6605s-vdec
+gx6605s-adec
+gx6605s-ir

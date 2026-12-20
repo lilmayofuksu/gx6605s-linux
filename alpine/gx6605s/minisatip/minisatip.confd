@@ -1,0 +1,2 @@
+# Extra minisatip options (minisatip -h), e.g. "--syslog" or "-l all"
+MINISATIP_OPTS="--syslog"

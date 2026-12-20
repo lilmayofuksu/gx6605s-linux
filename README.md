@@ -5,8 +5,9 @@ CK610 / ABIv1 CPU, 64 MB RAM), with a working DVB-S/S2 front end and
 transport demux, a small BusyBox userspace, and SAT>IP streaming through
 upstream minisatip. The box boots U-Boot from its SPI flash (own SPL and
 U-Boot port: [u-boot-gx6605s](https://github.com/lilmayofuksu/u-boot-gx6605s),
-branch `gx6605s`), which loads the kernel and dtb from the USB stick's FAT
-partition (`mlr.img`, `mlr.dtb`). The loader it replaced, a recreation of the
+branch `gx6605s`), which boots from the USB stick: one ext4 partition holds
+the root file system with `/boot/boot.scr`, `/boot/uImage` and
+`/boot/gx6605s.dtb` (see below). The loader it replaced, a recreation of the
 vendor's gxloader, is in [gxloader](https://github.com/lilmayofuksu/gxloader)
 (branch `hdmi`).
 
@@ -14,18 +15,20 @@ vendor's gxloader, is in [gxloader](https://github.com/lilmayofuksu/gxloader)
 
 | Area | State |
 |---|---|
-| Boot | U-Boot autoboots mainline from the USB stick (3 s countdown); 1080p HDMI console (U-Boot's OSD framebuffer via `simple-framebuffer`, then the DRM driver's fbdev) and serial `ttyS0` 115200. The drivers built as modules (decoders, IR, front panel) load at boot (`S03modules`, `S99panel`) |
+| Boot | U-Boot autoboots mainline from the USB stick (3 s countdown) and stops its USB controllers before starting the kernel (its OHCI controllers otherwise kept writing their frame counter into memory Linux had reused); 1080p HDMI console (U-Boot's OSD framebuffer via `simple-framebuffer`, then the DRM driver's fbdev) and serial `ttyS0` 115200. The drivers built as modules (decoders, IR, front panel) load at boot (`modules-load.d` on Alpine; `S03modules`, `S99panel` on the BusyBox system) |
 | CPU caches | Fine with CCR 0x7d / hint 0x1c, as U-Boot hands over (the old loader's own CCR bit 18 corrupted memory under mainline) |
-| USB | EHCI/OHCI: the stick (rootfs on `sda3`), RTL8152 Ethernet, Android USB tethering (rndis) |
+| USB | EHCI/OHCI: the stick (the whole of it one ext4 root, `sda1`), RTL8152 Ethernet, Android USB tethering (rndis) |
 | I2C | `i2c-gx6605s` (patch 0006) |
 | Watchdog / reboot | `gx6605s_wdt`: `/dev/watchdog` and the restart handler |
+| Boot flash | `spi-gx6605s`: the SPI controller (polled, 1–4 bytes per transfer) under the kernel's SPI NOR layer, which finds the Zbit ZB25VQ32 from its SFDP table; MTD partitions `u-boot`, `u-boot-env`, `u-boot-env-redund`, `free`. Whole flash read in ~3 s; `gx-update-uboot` (checks the image, then `flashcp -p`) updates U-Boot from Linux |
 | Crypto engine | `gx6605s-mtc`: `ecb`/`cbc` `des` and `des3_ede` on the SoC's M2M engine (crypto API, AF_ALG); passes the kernel self-tests, 4–10× the generic code. The 6605 has no working AES (fused off on this part) and no hardware RNG |
 | Front panel | `fd650` (auxdisplay): the FD650B-S 4-digit display as a line display, its colon and red/green LEDs as LED class devices; `S99panel` shows red while booting, green once the box is up |
 | IR receiver | `gx6605s-ir` (rc-core, raw): the SoC's IR block feeds the kernel's protocol decoders (NEC verified), interrupt-driven (FIFO threshold + frame timeout), polling as a fallback |
 | DVB front end | `gx6605s-dvb`: internal demod + Airoha AV2018 tuner (`av201x`, from TBS, PLL fix), 13/18 V + 22 kHz LNB control, DiSEqC send, DVB-S/S2 1.8–30 MS/s, real `get_frontend` parameters, sysfs blind scan |
 | Demux | SoC TS demux as `dvb_demux` + `dvr0`: 32 hardware PID slots, whole-TS mode (66 Mbit/s muxes, 0 CC errors), IRQ + NAPI-style polling, more than 32 PIDs by falling back to whole-TS |
 | SAT>IP | Upstream minisatip (C++23) backported to the C-SKY GCC 6.3: HTTP and RTSP, one 4K HEVC channel (26 Mbit/s) at ~54% CPU |
-| Toolchain | GCC 16.2 for ABIV1 (`toolchain/`): C/C++ up to C++26, CK610 instruction scheduling, tail calls, `-fstack-protector`; upstream minisatip builds with it unmodified |
+| Toolchain | GCC 16.2 for ABIV1 (`toolchain/`): C/C++ up to C++26, CK610 instruction scheduling, tail calls, `-fstack-protector`; upstream minisatip builds with it unmodified. With uClibc-ng (the BusyBox system's) or musl 1.2.6, ported to ABIV1 here (`csky-linux-musl`, PIE by default; libc-test on the box shows no port failures), which the Alpine port uses. Two GCC 15+ miscompiles fixed (0012, 0013), with tests for both kinds (`toolchain/tests/`) |
+| Distribution | Alpine Linux edge ported to ABIV1 (`alpine/`: architecture `cskyv1`, `csky-alpine-linux-musl`, GCC 16.2 + musl 1.2.6): the cross bootstrap builds the toolchain and Alpine's base system (busybox, openrc, apk-tools, abuild, openssl, openssh, …), and `alpine/gx6605s/` the board packages: `linux-gx6605s` (this kernel from source, built with GCC 16), `gx6605s-firmware`, `gx6605s-tools`, `minisatip`, `gx6605s-base` (services, settings). Alpine is the stick's root file system (40 packages, 20 MB): openrc, apk against the build machine's repositories, OpenSSH, DHCP/NTP/watchdog/front panel as services, A/V playback checked; 31 s from reset to login. The BusyBox system stays bootable from `/old-busybox` (`/boot/uEnv.txt.busybox`) |
 | Video decoder | `gx6605s-vdec`: V4L2 stateful (mem2mem) decoder on the Chips&Media BODA core, MPEG-2 and H.264 (Main), NV12 out; 720×576 at ~155 fps (MPEG-2) / ~135 fps (H.264); output matches ffmpeg (H.264 bit-exact, MPEG-2 > 71 dB). Firmware from the box (`/lib/firmware/gx6605s/`), buffers from the default CMA area (40 MB, reusable: costs nothing while idle; 1080i H.264 decodes bit-exact at ~30 ms per frame). Each decoded frame carries the timestamp of the input buffer its picture starts in (the firmware reports where in the bitstream ring the decoded picture began; its read pointer runs ahead), so PES PTS come out with the right frames in display order |
 | Display | `gx6605s-drm`: KMS driver. CRTC = the DVE timing generator (mode code + software line/vsync registers, 1188 MHz / N pixel clock), primary plane = the VPU OSD layer (XRGB8888, RGB565, ARGB8888 over video), overlay plane = the VPU video (PP) layer (NV12 straight from the decoder's buffers via dma-buf, scaling, an `interlace` property: field-parity-locked bob for interlaced streams; `vdec/vplay` plays an H.264/MPEG-2 stream on it), CMA GEM buffers, fbdev console, vblank events from the VPU field-start interrupt (it fires every second frame; an hrtimer marks the frame in between: 60.000/50.000 Hz, page flips complete one per frame); the HDMI transmitter is mainline `dw-hdmi` (EDID, hotplug, AVI InfoFrame) with this driver's PHY ops. Modes: 1080p60/50, 720p60/50, checked on the wire with an FPGA HDMI receiver (exact CEA timing) and on a monitor. U-Boot ([u-boot-gx6605s](https://github.com/lilmayofuksu/u-boot-gx6605s)) brings up 1080p60 for the boot console |
 | HDMI audio | ALSA card "GX6605S HDMI" (ASoC): `gx6605s-i2s` (I2S play block + its DMA, 32/44.1/48 kHz S16_LE stereo, interrupt per period) into dw-hdmi's `hdmi-codec` (I2S, automatic CTS), joined by `simple-audio-card`; verified with a 4.5-minute WAV, 0 underruns, and with an FPGA HDMI packet sniffer. The reported position is the playing period (from the interrupts) plus the time since its interrupt, held 1 ms back: the DMA read pointer can't be used (it stalls through the frame at the start of the ring and shows the ring size at the wrap, which ALSA took for steps back or lost interrupts: xruns, or playback at the wrong speed), and the interrupt comes up to a DMA burst before the DMA reaches the new period, so a position counted from it without the margin ran up to 10 frames ahead of the DMA and writers overwrote samples not yet read (constant crackling). Monotonic, so a player can ask for the delay at any time. The buffer is cached (the core writes it back after each write; status/control mmap is off) |
@@ -40,12 +43,14 @@ scripts expect.
 
 | Path | Contents |
 |---|---|
-| `prepare_kernel.sh` | Patched kernel tree from the 6.12.122 tarball: `patches/` in order, the watchdog, crypto, panel and IR drivers, `dvb/apply_dvb.sh`, then the video decoder, audio and display drivers |
+| `prepare_kernel.sh` | Patched kernel tree from the 6.12.122 tarball: `patches/` in order, the watchdog, crypto, panel, IR and SPI drivers, `dvb/apply_dvb.sh`, then the video decoder, audio and display drivers |
 | `patches/` | 0001 csky ABIv1 alignment sysctl fix, 0005 csky `renameat` for old C-SKY libcs, 0006 I2C driver, 0009 csky ABIv1 export `dcache_wbinv_all` (modules using `flush_kernel_vmap_range`, e.g. videobuf2-dma-contig, failed modpost), 0010 csky ABIv1 cache maintenance walks ranges below 64 KiB line by line (a page or more used to write back and invalidate the whole data cache: every ALSA buffer sync, every decoded audio frame), 0007–0008 csky ABIv1 `trap 2` (compare-and-swap) and alignment-fault fixes: SIGSEGV instead of an oops on a bad pointer, and faults handled with interrupts on (they could sleep with interrupts off and hang the box; uClibc-ng 1.0.60's atomics hit this all the time); 0002–0004 are debug aids (earlycon, early memtest, cache-config report), applied in the running kernel, skipped with `NODEBUG=1` |
 | `toolchain/` | GCC 16.2 / binutils 2.47 / uClibc-ng 1.0.60 for ABIV1: `build-toolchain.sh` and its patches (see `toolchain/README.md`) |
+| `alpine/` | The Alpine port: aports changes, build container, the board packages (`gx6605s/`), root file system script, `promote.sh` / `init-busybox` (see `alpine/README.md`) |
 | `wdt/`, `dvb/` | Watchdog driver; DVB front end + demux driver, AV2018 tuner, and the box tools `gxfe` (tune/status/blind scan/DiSEqC), `gxts` (dvr0 capture + PID/CC stats), `gxmon` (signal logger), `spin` (leftover-CPU meter) |
 | `mtc/` | DES/3DES engine driver (`CONFIG_CRYPTO_DEV_GX6605S_MTC`) and `mtctest`, an AF_ALG check of every mode against the kernel's generic DES, with a speed comparison |
 | `panel/` | FD650 front-panel driver (`CONFIG_FD650`) and `fd650ctl`, a `/dev/mem` tool for kernels without it |
+| `spi/` | SPI controller driver (`CONFIG_SPI_GX6605S`; the flash partitions are in `gx6605s.dts`) and `gx-update-uboot`, which writes a U-Boot flash image after checking its boot ROM magic and image CRCs |
 | `ir/` | IR receiver driver (`CONFIG_IR_GX6605S`); `irwatch` (live raw timings + decoded scancodes from `/dev/lirc0`); `irraw`/`irstat`, `/dev/mem` tools used to work out the block |
 | `vdec/` | Video decoder driver (`CONFIG_VIDEO_GX6605S_VDEC`); `vdectest`, a V4L2 client that decodes an elementary stream split by an index file (`ffprobe -show_packets`) and can save the frames; `vplay`, the same onto the DRM video plane at a fixed frame rate |
 | `player/` | `tsplay` (`[-p program] [-V pid] [-A pid] [-D] [-m hz \| -I hz] [-o ms] [-O] [-b n] [-t trace] [-v] file.ts`): synchronised TS playback, see above; `-O` audio through compress offload; `-t` writes a per-frame trace (input, decoded, presented, flipped, dropped with PTS and clock). Build: `csky-linux-uclibc-gcc -O2 -static -I../audio tsplay.c -lm -lpthread` (the offload drain waits in a thread). `pcprof`, a profiling module for a kernel without perf: an hrtimer samples the interrupted PC/task/context at 1 kHz and chosen IRQ handlers are timed; results in `/proc/pcprof`, symbols from `/proc/kallsyms` |
@@ -80,8 +85,18 @@ ADEC_FW=<SDK>/gxavdev/firmware/gx3201 ./src/build_rootfs.sh
                                    # -> ~/serve/rootfs.tar.gz (unpack onto the stick's ext4 partition)
 ```
 
-The kernel and dtb go onto the stick's FAT partition as `mlr.img` and
-`mlr.dtb`. `build_rootfs.sh` needs BusyBox 1.36.1 (`config/busybox-1.36.1.config`)
+The stick is a single ext4 partition (`mkfs.ext4 -L gx6605s`), the root
+file system. U-Boot's `usbboot` runs the first `/boot/boot.scr` it finds on
+partitions 1-4 (`boot.cmd`, compiled with `mkimage -A csky -O linux -T script
+-C none -d boot.cmd boot.scr`), with `${bootpart}` set to that partition: the
+script loads `/boot/uImage` and `/boot/gx6605s.dtb` from it and boots with
+`root=/dev/sda${bootpart}`; an optional `/boot/uEnv.txt` (`name=value`
+lines) overrides `bootkernel`, `bootfdt` and adds `bootargs_extra` (see
+`alpine/README.md`). Without a boot script U-Boot falls back to the
+old layout, `mlr.img` and `mlr.dtb` on a FAT partition 1. Installing a
+kernel is copying it to `/boot/uImage` (and the dtb to `/boot/gx6605s.dtb`);
+`/boot/u-boot-gx6605s-flash.bin` is what U-Boot's `run update_uboot` flashes.
+`build_rootfs.sh` needs BusyBox 1.36.1 (`config/busybox-1.36.1.config`)
 and, built once:
 
 - dropbear 2026.95: `./configure --host=csky-linux-uclibc CC=csky-linux-uclibc-gcc --disable-zlib --disable-lastlog --disable-utmp --disable-wtmp --disable-pututline --disable-pututxline --disable-harden ac_cv_func_openpty=no`, then a static multi-binary build (`dropbearmulti`). `openpty` must stay off, so it uses `/dev/ptmx`.

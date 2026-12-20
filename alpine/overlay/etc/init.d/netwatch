@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+# DHCP on every network interface as it appears (RTL8152 eth0, phone USB
+# tethering usb0/ethN), and again when its udhcpc died (unplug + replug).
+description="DHCP on hot-plugged network interfaces"
+
+command=/usr/sbin/netwatch
+command_background=yes
+pidfile=/run/netwatch.pid
+
+depend() {
+	need localmount
+	after bootmisc hwdrivers mdev modules
+	provide net
+}
+
+start_pre() {
+	ip link set lo up
+}
+
+stop_post() {
+	for p in /run/udhcpc.*.pid; do
+		[ -f "$p" ] && kill $(cat "$p") 2>/dev/null
+		rm -f "$p"
+	done
+	return 0
+}

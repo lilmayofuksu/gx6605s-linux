@@ -1,0 +1,44 @@
+# Contributor: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+# Maintainer: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+#
+# The GX6605S board: pulls in the kernel, firmware and tools, and sets the
+# system up for the box (on first install, see gx6605s-base.post-install):
+# serial console, hardware watchdog, DHCP on hot-plugged interfaces
+# (netwatch), front-panel LEDs, the decoder/IR modules, and a short service
+# list (each openrc service costs ~0.7 s on the CK610).
+pkgname=gx6605s-base
+pkgver=20261220.1	# gx6605s-linux snapshot (alpine/mksnapshot.sh)
+pkgrel=0
+pkgdesc="GX6605S set-top box: board configuration and services"
+url="https://github.com/lilmayofuksu/gx6605s-linux"
+arch="cskyv1"
+license="GPL-2.0-only"
+depends="alpine-base busybox-openrc openssh-server openssh-server-common-openrc
+	linux-gx6605s gx6605s-firmware gx6605s-tools"
+# Any build dependency: with none, a cross build installs $depends on the
+# build machine (where the cskyv1 packages don't exist)
+makedepends_build="busybox"
+install="$pkgname.post-install"
+options="!check"
+# The source snapshot (alpine/mksnapshot.sh) is not published: put it into
+# abuild's SRCDEST (distfiles/), or serve it and set GX6605S_DISTFILES to that URL.
+_distfiles=${GX6605S_DISTFILES:-https://distfiles.gx6605s.invalid}
+source="gx6605s-linux-$pkgver.tar.gz::$_distfiles/gx6605s-linux-$pkgver.tar.gz"
+builddir="$srcdir/gx6605s-linux-$pkgver"
+
+package() {
+	local ov=alpine/overlay
+	install -Dm755 netwatch "$pkgdir"/usr/sbin/netwatch
+	install -Dm755 $ov/etc/init.d/netwatch "$pkgdir"/etc/init.d/netwatch
+	install -Dm755 $ov/etc/init.d/panel "$pkgdir"/etc/init.d/panel
+	install -Dm644 $ov/etc/modules "$pkgdir"/usr/lib/modules-load.d/gx6605s.conf
+	install -Dm644 $ov/etc/sysctl.d/gx6605s.conf "$pkgdir"/usr/lib/sysctl.d/gx6605s.conf
+	# replaces Alpine's /usr/lib/sysctl.d/00-alpine.conf (no bpf(2) here)
+	install -Dm644 $ov/etc/sysctl.d/00-alpine.conf "$pkgdir"/etc/sysctl.d/00-alpine.conf
+	install -Dm644 $ov/etc/ssh/sshd_config.d/gx6605s.conf \
+		"$pkgdir"/etc/ssh/sshd_config.d/gx6605s.conf
+}
+
+sha512sums="
+fe368470f7e6b54aecdd16ea044646f156a6ab8c8571834dd72e2e1bd11014340a647a37211d7c364e2d6840ec8ad858924a1979bafe36fd810bef09df0159ff  gx6605s-linux-20261220.1.tar.gz
+"

@@ -1,0 +1,86 @@
+# Contributor: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+# Maintainer: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+#
+# The GX6605S box tools from this repository: DVB front end and demux,
+# A/V player, audio and video decoder clients, display, front panel, IR,
+# DES engine test, U-Boot updates from Linux (gx-update-uboot), and the
+# /dev/mem register tools used to work them out.
+pkgname=gx6605s-tools
+pkgver=20261220.1	# gx6605s-linux snapshot (alpine/mksnapshot.sh)
+pkgrel=0
+pkgdesc="Tools for the GX6605S set-top box (DVB, A/V playback, decoders, panel, IR, U-Boot update)"
+url="https://github.com/lilmayofuksu/gx6605s-linux"
+arch="cskyv1"
+license="GPL-2.0-only"
+depends="mtd-utils-flash"	# gx-update-uboot: flashcp
+makedepends="linux-headers"
+# cross builds: headers into the sysroot; and some build dependency, or
+# abuild installs $depends on the build machine
+makedepends_build="busybox"
+makedepends_host="linux-headers"
+subpackages="$pkgname-devmem"
+options="!check"
+# The source snapshot (alpine/mksnapshot.sh) is not published: put it into
+# abuild's SRCDEST (distfiles/), or serve it and set GX6605S_DISTFILES to that URL.
+_distfiles=${GX6605S_DISTFILES:-https://distfiles.gx6605s.invalid}
+source="gx6605s-linux-$pkgver.tar.gz::$_distfiles/gx6605s-linux-$pkgver.tar.gz"
+builddir="$srcdir/gx6605s-linux-$pkgver"
+
+# program  sources [libraries]
+_tools="
+gxfe	dvb/gxfe.c -lm
+gxts	dvb/gxts.c
+gxmon	dvb/gxmon.c -lm
+spin	dvb/spin.c
+tsplay	player/tsplay.c -lm -lpthread
+adecplay	audio/adecplay.c
+compplay	audio/compplay.c
+pcmplay	audio/pcmplay.c
+vdectest	vdec/vdectest.c
+vplay	vdec/vplay.c
+kmstest	drm/kmstest.c
+irwatch	ir/irwatch.c
+mtctest	mtc/mtctest.c
+fd650ctl	panel/fd650ctl.c
+"
+# /dev/mem register tools (bring-up; fd650ctl above is one too, the panel
+# service's fallback without the fd650 driver)
+_devmem="
+gxdmx	dmx/gxdmx.c
+gxi2cscan	gxi2cscan.c
+i2splay	audio/i2splay.c -lm
+sdcwatch	audio/sdcwatch.c
+ppshow	vdec/ppshow.c
+irraw	ir/irraw.c
+irstat	ir/irstat.c
+"
+
+build() {
+	mkdir -p out
+	echo "$_tools$_devmem" | while read -r prog src libs; do
+		[ -n "$prog" ] || continue
+		msg "$prog"
+		$CC $CFLAGS $CPPFLAGS -Iaudio -o out/$prog $src $LDFLAGS $libs
+	done
+}
+
+package() {
+	echo "$_tools" | while read -r prog src libs; do
+		[ -n "$prog" ] || continue
+		install -Dm755 out/$prog "$pkgdir"/usr/bin/$prog
+	done
+	install -Dm755 spi/gx-update-uboot "$pkgdir"/usr/sbin/gx-update-uboot
+}
+
+devmem() {
+	pkgdesc="$pkgdesc - /dev/mem register tools"
+	cd "$builddir"
+	echo "$_devmem" | while read -r prog src libs; do
+		[ -n "$prog" ] || continue
+		install -Dm755 out/$prog "$subpkgdir"/usr/sbin/$prog
+	done
+}
+
+sha512sums="
+fe368470f7e6b54aecdd16ea044646f156a6ab8c8571834dd72e2e1bd11014340a647a37211d7c364e2d6840ec8ad858924a1979bafe36fd810bef09df0159ff  gx6605s-linux-20261220.1.tar.gz
+"

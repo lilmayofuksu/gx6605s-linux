@@ -1,0 +1,84 @@
+# Contributor: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+# Maintainer: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+#
+# The GX6605S kernel: Linux 6.12 LTS + this repository's patches and drivers
+# (prepare_kernel.sh), its .config (config/), built with the distribution's
+# GCC 16. U-Boot loads /boot/uImage and /boot/gx6605s.dtb through
+# /boot/boot.scr, which also reads optional settings from /boot/uEnv.txt.
+pkgname=linux-gx6605s
+pkgver=6.12.122
+_snap=20261220.1	# gx6605s-linux snapshot (alpine/mksnapshot.sh)
+pkgrel=1
+pkgdesc="Linux kernel for the NationalChip GX6605S set-top box"
+url="https://github.com/lilmayofuksu/gx6605s-linux"
+arch="cskyv1"
+license="GPL-2.0-only"
+makedepends_build="bash bc bison dtc elfutils-dev flex gzip kmod linux-headers
+	openssl-dev perl u-boot-tools xz"
+makedepends_host=""
+options="!strip !check"
+# The source snapshot (alpine/mksnapshot.sh) is not published: put it into
+# abuild's SRCDEST (distfiles/), or serve it and set GX6605S_DISTFILES to that URL.
+_distfiles=${GX6605S_DISTFILES:-https://distfiles.gx6605s.invalid}
+source="https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz
+	gx6605s-linux-$_snap.tar.gz::$_distfiles/gx6605s-linux-$_snap.tar.gz
+	"
+builddir="$srcdir/linux-$pkgver"
+_abi="$pkgver-$pkgrel-gx6605s"
+_src="$srcdir/gx6605s-linux-$_snap"
+
+unpack() {
+	# the kernel tree is made by prepare_kernel.sh (from the tarball)
+	cd "$srcdir"
+	tar xzf "$srcdir"/gx6605s-linux-$_snap.tar.gz
+}
+
+prepare() {
+	rm -rf "$builddir"
+	sh "$_src"/prepare_kernel.sh "$srcdir"/linux-$pkgver.tar.xz "$builddir"
+	cp "$_src"/config/linux-$pkgver-gx6605s.config "$builddir"/.config
+	cd "$builddir"
+	./scripts/config --set-str LOCALVERSION "-$pkgrel-gx6605s" --disable LOCALVERSION_AUTO
+}
+
+_make() {
+	make ARCH=csky CROSS_COMPILE="${CROSS_COMPILE:-}" \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1))-Alpine" \
+		KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=alpine "$@"
+}
+
+build() {
+	unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+	cd "$builddir"
+	_make olddefconfig
+	[ "$(_make -s kernelrelease)" = "$_abi" ] || die "kernelrelease is not $_abi"
+	_make -j"${JOBS:-2}" Image modules
+
+	# Upstream mkimage has no C-SKY: use the vendor's uImage architecture
+	# number 0x13 (upstream's "sandbox"), which this board's U-Boot takes
+	# for C-SKY as well
+	local start=$(${CROSS_COMPILE:-}nm vmlinux | awk '$NF == "_start" {print $1}')
+	gzip -9 -n -c arch/csky/boot/Image > Image.gz
+	mkimage -A sandbox -O linux -T kernel -C gzip -a 0x$start -e 0x$start \
+		-n "Linux-$_abi" -d Image.gz uImage
+	dtc -q -I dts -O dtb -o gx6605s.dtb "$_src"/gx6605s.dts
+	mkimage -A sandbox -O linux -T script -C none -n "GX6605S boot" \
+		-d "$_src"/boot.cmd boot.scr
+}
+
+package() {
+	cd "$builddir"
+	install -Dm644 uImage "$pkgdir"/boot/uImage
+	install -Dm644 gx6605s.dtb "$pkgdir"/boot/gx6605s.dtb
+	install -Dm644 boot.scr "$pkgdir"/boot/boot.scr
+	install -Dm644 "$_src"/boot.cmd "$pkgdir"/boot/boot.cmd
+	install -Dm644 .config "$pkgdir"/boot/config-$_abi
+	install -Dm644 System.map "$pkgdir"/boot/System.map-$_abi
+	_make INSTALL_MOD_PATH="$pkgdir" INSTALL_MOD_STRIP=1 DEPMOD=/sbin/depmod modules_install
+	rm -f "$pkgdir"/lib/modules/$_abi/build
+}
+
+sha512sums="
+a9ea0bef1de80564f491695d913f8642914be614a7dd82326935e95b857efe665ac27f670da46856a27627d239afaa218c2704f0ec722462a97313d485accca5  linux-6.12.122.tar.xz
+fe368470f7e6b54aecdd16ea044646f156a6ab8c8571834dd72e2e1bd11014340a647a37211d7c364e2d6840ec8ad858924a1979bafe36fd810bef09df0159ff  gx6605s-linux-20261220.1.tar.gz
+"

@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+# Runs as root: without mdev the DVB device nodes are root's only.
+description="SAT>IP server"
+command="/usr/bin/minisatip"
+command_args="-f -R /usr/share/minisatip/html $MINISATIP_OPTS"
+command_background="yes"
+pidfile="/run/$RC_SVCNAME.pid"
+
+depend() {
+	need net
+	use logger dns
+	after netwatch firewall
+}

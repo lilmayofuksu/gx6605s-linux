@@ -1,0 +1,33 @@
+# Contributor: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+# Maintainer: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+#
+# Vendor firmware for the GX6605S drivers, as taken from the box and the
+# vendor SDK (not redistributable; the tarball is made from the box's
+# /lib/firmware, see alpine/README.md):
+#   gx6605s/boda-*.bin   video decoder (Chips&Media BODA): boot code + H.264/MPEG-2
+#   gx6605s/adec-*.bin   audio decoder MCU: MPEG audio, AC-3, AAC, Dolby (gx3201 SDK)
+#   edid/gx-capture.bin  EDID for the FPGA HDMI capture (drm.edid_firmware)
+pkgname=gx6605s-firmware
+pkgver=20261219
+pkgrel=0
+pkgdesc="Vendor firmware for the GX6605S video and audio decoders"
+url="https://github.com/lilmayofuksu/gx6605s-linux"
+arch="noarch"
+license="custom:vendor"
+options="!check !strip"
+# Not redistributable, so not published: put the tarball (the box's
+# /lib/firmware) into abuild's SRCDEST (distfiles/), or serve it and set
+# GX6605S_DISTFILES to that URL.
+_distfiles=${GX6605S_DISTFILES:-https://distfiles.gx6605s.invalid}
+source="$_distfiles/gx6605s-firmware-$pkgver.tar.gz"
+builddir="$srcdir/gx6605s-firmware-$pkgver"
+
+package() {
+	mkdir -p "$pkgdir"/lib/firmware
+	cp -r gx6605s edid "$pkgdir"/lib/firmware/
+	chmod -R u=rwX,go=rX "$pkgdir"/lib/firmware
+}
+
+sha512sums="
+cceb83d634539c7570931606a02690991ac28c2eea941ebfbaa56e50b19af6918ef2f3542d00059ad53f0f651a7b54a758482f0b283960e8d6ae2d8f2bea6dee  gx6605s-firmware-20261219.tar.gz
+"

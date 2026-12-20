@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the mainline userspace for the GX6605S: static uClibc-ng (abiv1)
 # BusyBox + dropbear + e2fsprogs, BusyBox init, DHCP, SSH.
-# Output: ~/serve/rootfs.tar.gz (unpack onto the stick's sda3) + ~/serve/mke2fs
+# Output: ~/serve/rootfs.tar.gz (unpack onto the stick's ext4 root partition,
+# then add /boot/uImage and /boot/gx6605s.dtb) + ~/serve/mke2fs
 set -e
 ML=$HOME/mainline
 R=$ML/rootfs
@@ -11,8 +12,9 @@ BB=$ML/busybox-1.36.1
 DB=$HOME/dropbear-build/dropbear-2026.95
 E2=$ML/e2fsprogs-1.47.1
 
-# e2fsprogs: static mke2fs next to the existing e2fsck
-( cd $E2 && PATH=$TC:$PATH make -C misc mke2fs >/dev/null )
+# e2fsprogs: static mke2fs and resize2fs next to the existing e2fsck
+( cd $E2 && PATH=$TC:$PATH make -C misc mke2fs >/dev/null &&
+  PATH=$TC:$PATH make -C resize resize2fs >/dev/null )
 cp $E2/misc/mke2fs $HOME/serve/mke2fs && $STRIP $HOME/serve/mke2fs
 
 rm -rf $R && mkdir -p $R
@@ -37,7 +39,15 @@ ln -s dbclient usr/bin/ssh
 rm -f sbin/mke2fs sbin/e2fsck sbin/fsck.ext4 sbin/mkfs.ext4
 cp $E2/e2fsck/e2fsck.static sbin/e2fsck && $STRIP sbin/e2fsck
 cp $HOME/serve/mke2fs sbin/mke2fs
+cp $E2/resize/resize2fs sbin/resize2fs && $STRIP sbin/resize2fs
 ln -s e2fsck sbin/fsck.ext4; ln -s mke2fs sbin/mkfs.ext4
+
+# U-Boot boot script (/boot/boot.scr: kernel, dtb and root from this
+# partition); mkimage from the U-Boot build (MKIMAGE=)
+mkdir -p boot
+cp $HOME/mainline/src/boot.cmd boot/boot.cmd
+${MKIMAGE:-$HOME/u-boot-csky/tools/mkimage} -A csky -O linux -T script -C none \
+	-n "GX6605S boot" -d boot/boot.cmd boot/boot.scr >/dev/null
 
 # DHCP client script
 cp $BB/examples/udhcp/simple.script usr/share/udhcpc/default.script
@@ -163,7 +173,7 @@ echo "root:$(openssl passwd -1 1):19000:0:99999:7:::" > etc/shadow
 chmod 600 etc/shadow
 printf '/bin/sh\n/bin/ash\n' > etc/shells
 printf 'ttyS0\ntty1\n' > etc/securetty
-printf 'proc /proc proc defaults 0 0\n/dev/sda3 / ext4 rw,noatime 0 1\n' > etc/fstab
+printf 'proc /proc proc defaults 0 0\n/dev/root / ext4 rw,noatime 0 1\n' > etc/fstab
 
 cd $ML
 tar --owner=0 --group=0 --numeric-owner -czf $HOME/serve/rootfs.tar.gz -C $R .

@@ -86,7 +86,7 @@ static int tfm_open(const char *name, const uint8_t *key, int keylen)
 }
 
 /* run one request; ivout gets the IV the kernel hands back (CBC chaining) */
-static void crypt(int tfm, int enc, const uint8_t *iv, int ivlen,
+static void alg_crypt(int tfm, int enc, const uint8_t *iv, int ivlen,
 		  const uint8_t *in, uint8_t *out, size_t len)
 {
 	char cbuf[CMSG_SPACE(4) + CMSG_SPACE(sizeof(struct af_alg_iv) + 8)];
@@ -191,9 +191,9 @@ int main(int argc, char **argv)
 
 			hw = tfm_open(al->hw, key, al->keylen);
 			sw = tfm_open(al->sw, key, al->keylen);
-			crypt(hw, 1, iv, al->ivlen, in, a, len);
-			crypt(sw, 1, iv, al->ivlen, in, b, len);
-			crypt(hw, 0, iv, al->ivlen, a, c, len);
+			alg_crypt(hw, 1, iv, al->ivlen, in, a, len);
+			alg_crypt(sw, 1, iv, al->ivlen, in, b, len);
+			alg_crypt(hw, 0, iv, al->ivlen, a, c, len);
 			if (memcmp(a, b, len) || memcmp(c, in, len)) {
 				size_t off;
 
@@ -232,7 +232,7 @@ int main(int argc, char **argv)
 			double t = now();
 
 			for (n = 0; n < reqs; n++)
-				crypt(fd, 1, iv, al->ivlen, in, a, reqsz);
+				alg_crypt(fd, 1, iv, al->ivlen, in, a, reqsz);
 			t = now() - t;
 			printf("  %s %.2f MB/s", j ? "generic" : "hw", 4.0 * 1048576 / t / 1e6);
 			close(fd);

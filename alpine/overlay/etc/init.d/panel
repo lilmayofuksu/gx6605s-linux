@@ -1,0 +1,41 @@
+#!/sbin/openrc-run
+# Front panel LEDs: red while booting or shutting down, green once the box
+# is up (U-Boot shows "boot" with the red LED at power-on). With the fd650
+# driver (the dtb needs the front-panel node) the LEDs are in
+# /sys/class/leds; otherwise fd650ctl drives the FD650 directly (digit 2's
+# decimal point = red, digit 3's = green).
+description="Front panel LEDs (green = up)"
+
+LEDS=/sys/class/leds
+
+depend() {
+	after *
+}
+
+driver() {
+	[ -d $LEDS/green:lock ] && return 0
+	[ -d /sys/firmware/devicetree/base/front-panel ] && modprobe fd650 2>/dev/null
+	[ -d $LEDS/green:lock ]
+}
+
+start() {
+	ebegin "Front panel: green"
+	if driver; then
+		echo 0 > $LEDS/red:standby/brightness
+		echo 1 > $LEDS/green:lock/brightness
+	else
+		fd650ctl raw 00 00 00 80
+	fi
+	eend $?
+}
+
+stop() {
+	ebegin "Front panel: red"
+	if [ -d $LEDS/red:standby ]; then
+		echo 0 > $LEDS/green:lock/brightness
+		echo 1 > $LEDS/red:standby/brightness
+	else
+		fd650ctl raw 00 00 80 00
+	fi
+	eend $?
+}

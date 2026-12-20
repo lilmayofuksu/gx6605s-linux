@@ -1,0 +1,19 @@
+#!/bin/sh
+# Boot the Alpine system that lives in /alpine on the stick's root file
+# system (kernel argument init=/sbin/init-alpine, set by /boot/boot.scr when
+# /boot/alpine exists). /alpine becomes / (pivot_root) and its init runs as
+# PID 1; the stick's root stays mounted at /media/stick.
+#
+# This file sits in the BusyBox root (/sbin/init-alpine) and uses that
+# system's busybox: Alpine's own files are not reachable before the pivot.
+A=/alpine
+fail() {
+	echo "init-alpine: $*; starting the BusyBox system" > /dev/console
+	exec /sbin/init
+}
+[ -x $A/sbin/init ] || fail "no $A/sbin/init"
+mount --bind $A $A || fail "bind mount"
+mount -t devtmpfs devtmpfs $A/dev 2>/dev/null
+mkdir -p $A/media/stick
+cd $A && pivot_root . media/stick || { umount $A/dev $A; fail "pivot_root"; }
+exec chroot . /sbin/init "$@" < dev/console > dev/console 2>&1

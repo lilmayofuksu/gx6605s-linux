@@ -1,0 +1,49 @@
+# Contributor: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+# Maintainer: GX6605S cskyv1 port <cskyv1@gx6605s.local>
+#
+# Upstream minisatip 2.x (C++23, CMake) for the GX6605S; Alpine's own
+# testing/minisatip is 1.3.4. Built as on the box before: Linux DVB, SAT>IP
+# client, PMT/tables; no DVB-CSA (no descrambling), no CA/DDCI, NetCeiver
+# or SRT.
+pkgname=minisatip
+pkgver=2.0.227
+pkgrel=0
+pkgdesc="SAT>IP server for Linux DVB adapters"
+url="https://github.com/catalinii/minisatip"
+arch="all"
+license="GPL-2.0-or-later"
+makedepends="cmake samurai linux-headers openssl-dev"
+makedepends_build="cmake samurai"		# cross builds: tools on the build machine,
+makedepends_host="linux-headers openssl-dev"	# headers and libraries in the sysroot
+subpackages="$pkgname-openrc"
+options="!check"
+source="$pkgname-$pkgver.tar.gz::https://github.com/catalinii/minisatip/archive/refs/tags/v$pkgver.tar.gz
+	minisatip.initd
+	minisatip.confd
+	"
+
+build() {
+	if [ "$CBUILD" != "$CHOST" ]; then
+		local crossopts="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_HOST_SYSTEM_NAME=Linux"
+	fi
+	cmake -B build -G Ninja \
+		-DCMAKE_BUILD_TYPE=MinSizeRel \
+		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DVERSION_STRING="v$pkgver" \
+		-DDVBCSA=OFF -DDVBCA=OFF -DDDCI=OFF -DNETCVCLIENT=OFF -DSRT=OFF \
+		-DCXX23=OFF \
+		$crossopts
+	cmake --build build
+}
+
+package() {
+	DESTDIR="$pkgdir" cmake --install build
+	install -Dm755 "$srcdir"/minisatip.initd "$pkgdir"/etc/init.d/minisatip
+	install -Dm644 "$srcdir"/minisatip.confd "$pkgdir"/etc/conf.d/minisatip
+}
+
+sha512sums="
+c41eda28929bae7e093063adcea4a4339af99765ecd5445d042719029a7a032000b476bb430b2ad2acbd8048909f600dd94ced900b4e9214ab626e1a5aa8f49d  minisatip-2.0.227.tar.gz
+d1784bde6cdc4d43e4c48f43c2b7cc8140d738a47eb77a50a5b0cb1e9da8229945f174b82ecae0ad9c800a52abc167d5d706afb46447cc3f4b4e2083405f6ac4  minisatip.initd
+8a285102b236bc0ff35ad6de0d080e9e2ac0be58237a92310df19a5b3bd341b1b3326861af8d4955900e80b7bf7268c403d46517da9e98ff12a5ef5b729e2901  minisatip.confd
+"
