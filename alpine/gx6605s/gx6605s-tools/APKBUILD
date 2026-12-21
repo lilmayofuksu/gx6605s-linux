@@ -6,7 +6,7 @@
 # DES engine test, U-Boot updates from Linux (gx-update-uboot), and the
 # /dev/mem register tools used to work them out.
 pkgname=gx6605s-tools
-pkgver=20261220.3	# gx6605s-linux snapshot (alpine/mksnapshot.sh)
+pkgver=20261221	# gx6605s-linux snapshot (alpine/mksnapshot.sh)
 pkgrel=0
 pkgdesc="Tools for the GX6605S set-top box (DVB, A/V playback, decoders, panel, IR, U-Boot update)"
 url="https://github.com/lilmayofuksu/gx6605s-linux"
@@ -82,5 +82,5 @@ devmem() {
 }
 
 sha512sums="
-5e4a269899c9bb956e344ea70af600bc333436c6015177ed6e8d3f75fea1f909a460d4925517c4dedaa3127ec347f680de408ff83cd7bf4c723602e6bc9e5463  gx6605s-linux-20261220.3.tar.gz
+36cb5d5573d0404a26c59561ea2db02a182b3d6a8934361f3371d491f5a9cd3525c62987975ca7e87d0bca718d165d5191b3e803c72a70a5080f135c75380064  gx6605s-linux-20261221.tar.gz
 "
