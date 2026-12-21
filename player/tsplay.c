@@ -26,8 +26,16 @@
  * ahead of the picture), and the clock is that PES's PTS plus the frames
  * played (SNDRV_COMPRESS_TSTAMP).
  *
+ * It runs SCHED_FIFO (below the threaded IRQ handlers): the frame for the
+ * next vblank must be committed within one refresh of the vblank event,
+ * and at normal priority kswapd, usb-storage, an SSH login's key exchange
+ * etc. preempted the loop for long enough (16-30 ms) to miss that several
+ * times a second. Its loop only ever waits in poll(), and the kernel's RT
+ * throttling (95%) leaves the rest of the system some CPU in any case.
+ *
  * usage: tsplay [-p program] [-V pid] [-A pid] [-D] [-m hz | -I hz] [-o ms] [-O]
- *               [-d alsa-dev] [-b n] [-t trace] [-c] [-k] [-w] [-n] [-v] [file.ts|-]
+ *               [-d alsa-dev] [-b n] [-t trace] [-R prio] [-c] [-k] [-w] [-n] [-v]
+ *               [file.ts|-]
  *   -p program  program_number to play (default: the first one in the PAT)
  *   -V/-A pid   video/audio PID (default: from the PMT); -A 0 / -V 0: none
  *   -D          live: set demux0 filters and read dvr0 (tune first, gxfe)
@@ -41,6 +49,7 @@
  *               free memory allows: 1080 frames take 3.5 MB of CMA each)
  *   -t file     event trace: time, I(nput)/D(ecoded)/P(resented)/F(lip)/
  *               X (dropped), PTS and clock in ms from the first PTS
+ *   -R prio     SCHED_FIFO priority (default 10; 0: normal scheduling)
  *   -c          keep the console (OSD) on top
  *   -k          keep the picture's aspect ratio
  *   -w          show interlaced frames woven (default: bob)
@@ -53,6 +62,7 @@
 #include <limits.h>
 #include <math.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -694,6 +704,17 @@ static void audio_play(void)
 			a_running = 1;		/* the start threshold: playing */
 			clk_fresh = 1;
 		}
+		/*
+		 * Short write: the buffer is full. Writing on until EAGAIN chased
+		 * the I2S position, which moves with time through the playing
+		 * period: ~10 frames per 0.2 ms call (the core writes back the
+		 * whole cached buffer on each), until the end of the period.
+		 * That held the loop 21-64 ms several times a second and
+		 * vblanks were missed (1-3% of the frames dropped at 1080p30).
+		 * poll() reports room again at avail_min (half the buffer).
+		 */
+		if (x.result < k)
+			return;
 	}
 }
 
@@ -1853,8 +1874,9 @@ int main(int argc, char **argv)
 	int in, opt, refresh = 0, in_eof = 0, eos_audio = 0, ts_blocked = 0, flushed = 0, dset = 0;
 	pthread_t o_thr;
 	tb_t t0, tstat, tl, tp;
+	int rt_prio = 10;
 
-	while ((opt = getopt(argc, argv, "p:V:A:Dm:I:o:Od:b:t:ckwnv")) != -1) {
+	while ((opt = getopt(argc, argv, "p:V:A:Dm:I:o:Od:b:t:R:ckwnv")) != -1) {
 		switch (opt) {
 		case 'p': prog_num = strtol(optarg, NULL, 0); break;
 		case 'V': vpid = strtol(optarg, NULL, 0); break;
@@ -1871,6 +1893,7 @@ int main(int argc, char **argv)
 			if (!trace)
 				die(optarg);
 			break;
+		case 'R': rt_prio = atoi(optarg); break;
 		case 'c': keep_console = 1; break;
 		case 'k': keep_aspect = 1; break;
 		case 'w': weave = 1; break;
@@ -1878,8 +1901,18 @@ int main(int argc, char **argv)
 		case 'v': verbose++; break;
 		default:
 			fprintf(stderr, "usage: tsplay [-p program] [-V pid] [-A pid] [-D] [-m hz | -I hz] "
-				"[-o ms] [-O] [-d alsa-dev] [-b n] [-t trace] [-c] [-k] [-w] [-n] [-v] [file.ts|-]\n");
+				"[-o ms] [-O] [-d alsa-dev] [-b n] [-t trace] [-R prio] [-c] [-k] [-w] [-n] [-v] "
+				"[file.ts|-]\n");
 			return 2;
+		}
+	}
+	if (rt_prio > 0) {
+		struct sched_param sp = { .sched_priority = rt_prio };
+
+		if (sched_setscheduler(0, SCHED_FIFO, &sp)) {
+			fprintf(stderr, "SCHED_FIFO %d: %s (playing at normal priority)\n",
+				rt_prio, strerror(errno));
+			rt_prio = 0;
 		}
 	}
 	if (offload && dset)
@@ -2007,7 +2040,8 @@ int main(int argc, char **argv)
 			pi_in = np;
 			p[np++] = (struct pollfd){ .fd = in, .events = POLLIN };
 		}
-		if (vfd >= 0 && ((out_on && n_out_free < NOUT) || (cap_on && cap_queued))) {
+		/* (after the LAST buffer the decoder stays readable: not polled) */
+		if (vfd >= 0 && !v_eof && ((out_on && n_out_free < NOUT) || (cap_on && cap_queued))) {
 			pi_v = np;
 			p[np++] = (struct pollfd){ .fd = vfd, .events = POLLIN | POLLOUT | POLLPRI };
 		}
@@ -2015,7 +2049,13 @@ int main(int argc, char **argv)
 			pi_d = np;
 			p[np++] = (struct pollfd){ .fd = dfd, .events = POLLIN };
 		}
-		if (adec >= 0 && !a_failed) {
+		/*
+		 * Not after its end: the decoder stays readable (EOF) and the loop
+		 * would spin. At SCHED_FIFO a spinning loop starves the kworkers,
+		 * the one that carries out DRM's nonblocking commits among them
+		 * (the last frames went up ~0.8 s late).
+		 */
+		if (adec >= 0 && !a_failed && !a_eof) {
 			pi_a = np;
 			p[np++] = (struct pollfd){ .fd = adec,
 				.events = (af_n ? POLLOUT : 0) | (PF_FRAMES - pf_n >= 2048 || !started ? POLLIN : 0) };
@@ -2035,6 +2075,23 @@ int main(int argc, char **argv)
 		}
 		tl = verbose ? now_tb() : 0;
 		loops++;
+		if (rt_prio > 0) {
+			/* a loop that never waits must not keep the CPU from everything else */
+			static tb_t spin_t;
+			static unsigned int spin_n;
+			tb_t nw = now_tb();
+
+			if (nw - spin_t > TB) {
+				spin_t = nw;
+				spin_n = 0;
+			} else if (++spin_n > 5000) {
+				struct sched_param sp = { .sched_priority = 0 };
+
+				sched_setscheduler(0, SCHED_OTHER, &sp);
+				fprintf(stderr, "main loop not waiting: back to normal priority\n");
+				rt_prio = 0;
+			}
+		}
 		/* syscalls below only for what poll() reported (each costs ~10 us here) */
 
 		if (pi_in >= 0 && p[pi_in].revents & (POLLIN | POLLHUP | POLLERR)) {
