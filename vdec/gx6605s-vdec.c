@@ -323,11 +323,22 @@ static void vdec_gdi_close(struct vdec_dev *vd)
 		udelay(10);
 }
 
+/*
+ * Stop the core; may sleep. A core hung in a command keeps running its
+ * firmware after CODE_RUN = 0, only the reset stops it. BUSY keeps its value
+ * in reset (the firmware clears it), and the bus stays closed until the next
+ * boot: the caller may free the buffers now.
+ */
 static void vdec_halt(struct vdec_dev *vd)
 {
 	wr(vd, BIT_INT_ENABLE, 0);
 	vdec_gdi_close(vd);
 	wr(vd, BIT_CODE_RUN, 0);
+	wr(vd, BIT_INT_REASON, 0);
+	wr(vd, BIT_INT_CLEAR, 1);
+	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) | 1);
+	usleep_range(1000, 2000);
+	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) & ~1);
 }
 
 /* boot the firmware with the session's codec chunk and open instance 0 */
@@ -363,11 +374,11 @@ static int vdec_boot(struct vdec_ctx *ctx)
 	wr(vd, BIT_BUSY, 1);
 	wr(vd, BIT_CODE_RUN, 1);
 	if (vdec_wait_idle(vd, "boot"))
-		return -ETIMEDOUT;
+		goto err_halt;
 	wr(vd, 0x1c0, 0);
 	vdec_issue(vd, 0, FIRMWARE_GET);
 	if (vdec_wait_idle(vd, "FIRMWARE_GET"))
-		return -ETIMEDOUT;
+		goto err_halt;
 	dev_dbg(vd->dev, "firmware %#x, %s chunk %#x+%#zx\n", rd(vd, 0x1c0),
 		ctx->codec->fw, ctx->codec->slot, fw->size);
 
@@ -380,6 +391,10 @@ static int vdec_boot(struct vdec_ctx *ctx)
 	wr(vd, BIT_INT_ENABLE, BIT(SEQ_INIT) | BIT(PIC_RUN) | BIT(INT_BUF_EMPTY));
 	ctx->booted = true;
 	return 0;
+
+err_halt:
+	vdec_halt(vd);
+	return -ETIMEDOUT;
 }
 
 static void vdec_close_instance(struct vdec_ctx *ctx)
