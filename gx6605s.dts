@@ -191,7 +191,7 @@
 		 */
 		video-decoder@4200000 {
 			compatible = "nationalchip,gx6605s-vdec";
-			reg = <0x04200000 0x2000>;
+			reg = <0x04200000 0x2000>, <0x0030a000 0x200>;	/* + module reset */
 			interrupts = <61>;	/* buffers from the default CMA area */
 		};
 

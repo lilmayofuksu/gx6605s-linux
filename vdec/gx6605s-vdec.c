@@ -116,6 +116,11 @@
 #define GDI_BUS_CTRL		(GDMA_OFF + 0x0f0)
 #define GDI_BUS_STATUS		(GDMA_OFF + 0x0f4)
 
+/* chip configuration block: module resets, write 1 to set / clear */
+#define CFG_COLD_RESET_SET	0x004
+#define CFG_COLD_RESET_CLR	0x008
+#define   COLD_RESET_VDEC	BIT(1)
+
 #define SEQ_INIT		1
 #define SEQ_END			2
 #define PIC_RUN			3
@@ -197,6 +202,7 @@ struct vdec_ctx {
 	bool draining;		/* V4L2_DEC_CMD_STOP received */
 	bool eos_set;		/* STREAM_END given to the firmware */
 	bool waiting_data;	/* PIC_RUN stalled on an empty ring */
+	bool aborting;		/* job_abort was called, streamoff not done yet */
 	int cmd;		/* outstanding command, 0 = none */
 
 	struct mutex ring_lock;	/* ring write side */
@@ -249,6 +255,7 @@ struct vdec_dev {
 	struct v4l2_m2m_dev *m2m_dev;
 	struct mutex lock;		/* ioctls and vb2 queues */
 	void __iomem *regs;
+	void __iomem *cfg;		/* chip configuration block, may be NULL */
 	int irq;
 
 	struct vdec_buf ctrl;		/* code + work + parameter buffers */
@@ -324,10 +331,14 @@ static void vdec_gdi_close(struct vdec_dev *vd)
 }
 
 /*
- * Stop the core; may sleep. A core hung in a command keeps running its
- * firmware after CODE_RUN = 0, only the reset stops it. BUSY keeps its value
- * in reset (the firmware clears it), and the bus stays closed until the next
- * boot: the caller may free the buffers now.
+ * Stop the core. In the middle of a command it keeps running its firmware
+ * after CODE_RUN = 0; only a reset stops it. The code reset does that, but it
+ * leaves the decoding hardware as it is: after an MPEG-2 picture that was
+ * waiting for stream data, every later MPEG-2 SEQ_INIT hangs (PC 0x82b..0x82e)
+ * until the module reset, which the box's own firmware also does on close.
+ *
+ * BUSY keeps its value in reset (the firmware clears it), and the bus stays
+ * closed until the next boot: the caller may free the buffers now.
  */
 static void vdec_halt(struct vdec_dev *vd)
 {
@@ -337,7 +348,12 @@ static void vdec_halt(struct vdec_dev *vd)
 	wr(vd, BIT_INT_REASON, 0);
 	wr(vd, BIT_INT_CLEAR, 1);
 	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) | 1);
-	usleep_range(1000, 2000);
+	if (vd->cfg) {
+		writel(COLD_RESET_VDEC, vd->cfg + CFG_COLD_RESET_SET);
+		udelay(10);
+		writel(COLD_RESET_VDEC, vd->cfg + CFG_COLD_RESET_CLR);
+	}
+	udelay(10);
 	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) & ~1);
 }
 
@@ -790,11 +806,30 @@ static void vdec_pic_done(struct vdec_ctx *ctx)
 	}
 }
 
+/* tell the firmware that nothing follows what is in the ring */
+static void vdec_stream_end(struct vdec_ctx *ctx)
+{
+	struct vdec_dev *vd = ctx->vdev;
+
+	wr(vd, BIT_STREAM_PARAM, rd(vd, BIT_STREAM_PARAM) | STREAM_END);
+	ctx->eos_set = true;
+}
+
 static void vdec_job_done(struct vdec_ctx *ctx)
 {
 	cancel_delayed_work(&ctx->vdev->watchdog);
 	ctx->cmd = 0;
+	ctx->waiting_data = false;
 	v4l2_m2m_job_finish(ctx->vdev->m2m_dev, ctx->fh.m2m_ctx);
+}
+
+/* give up on a command that will not finish */
+static void vdec_job_kill(struct vdec_ctx *ctx)
+{
+	vdec_halt(ctx->vdev);
+	ctx->booted = false;
+	ctx->state = ST_ERROR;
+	vdec_job_done(ctx);
 }
 
 static irqreturn_t vdec_irq(int irq, void *data)
@@ -815,6 +850,7 @@ static irqreturn_t vdec_irq_thread(int irq, void *data)
 	struct vdec_dev *vd = data;
 	struct vdec_ctx *ctx = vd->active;
 	u32 reason = xchg(&vd->irq_reason, 0);
+	bool stalled = false;
 
 	if (!ctx || !ctx->cmd)
 		return IRQ_HANDLED;
@@ -824,9 +860,10 @@ static irqreturn_t vdec_irq_thread(int irq, void *data)
 		mutex_lock(&ctx->ring_lock);
 		if (!ring_fill(ctx)) {
 			if (ctx->draining) {
-				wr(vd, BIT_STREAM_PARAM,
-				   rd(vd, BIT_STREAM_PARAM) | STREAM_END);
-				ctx->eos_set = true;
+				vdec_stream_end(ctx);
+			} else if (ctx->aborting) {
+				/* no more data will come, and job_abort is over */
+				stalled = true;
 			} else {
 				ctx->waiting_data = true;
 				cancel_delayed_work(&vd->watchdog);
@@ -846,6 +883,8 @@ static irqreturn_t vdec_irq_thread(int irq, void *data)
 		ctx->pic_n++;
 		vdec_pic_done(ctx);
 		vdec_job_done(ctx);
+	} else if (stalled) {
+		vdec_job_kill(ctx);
 	}
 	return IRQ_HANDLED;
 }
@@ -862,10 +901,7 @@ static void vdec_watchdog(struct work_struct *work)
 		ctx->cmd, rd(vd, BIT_CUR_PC), rd(vd, BIT_BUSY),
 		rd(vd, BIT_INT_REASON), rd(vd, BIT_MSG_0), rd(vd, BIT_MSG_1),
 		rd(vd, BIT_MSG_2));
-	vdec_halt(vd);
-	ctx->booted = false;
-	ctx->state = ST_ERROR;
-	vdec_job_done(ctx);
+	vdec_job_kill(ctx);
 }
 
 /* ---- mem2mem ----------------------------------------------------------- */
@@ -935,18 +971,23 @@ static void vdec_device_run(void *priv)
 	v4l2_m2m_job_finish(vd->m2m_dev, ctx->fh.m2m_ctx);
 }
 
-/* a PIC_RUN stalled on an empty ring never completes by itself */
+/*
+ * A PIC_RUN stalled on an empty ring never completes by itself: end it. One
+ * that still runs may stall later, after this was called; the interrupt
+ * thread then ends it.
+ */
 static void vdec_job_abort(void *priv)
 {
 	struct vdec_ctx *ctx = priv;
+	bool stalled;
 
-	if (ctx->cmd && ctx->waiting_data) {
-		ctx->waiting_data = false;
-		vdec_halt(ctx->vdev);
-		ctx->booted = false;
-		ctx->state = ST_ERROR;
-		vdec_job_done(ctx);
-	}
+	mutex_lock(&ctx->ring_lock);
+	ctx->aborting = true;
+	stalled = ctx->cmd && ctx->waiting_data;
+	ctx->waiting_data = false;
+	mutex_unlock(&ctx->ring_lock);
+	if (stalled)
+		vdec_job_kill(ctx);
 }
 
 static const struct v4l2_m2m_ops vdec_m2m_ops = {
@@ -1268,7 +1309,16 @@ static int vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd
 			vdec_signal_last(ctx);
 			return 0;
 		}
+		mutex_lock(&ctx->ring_lock);
 		ctx->draining = true;
+		if (ctx->waiting_data) {
+			/* a stalled PIC_RUN waits for data that will not come */
+			ctx->waiting_data = false;
+			vdec_stream_end(ctx);
+			schedule_delayed_work(&ctx->vdev->watchdog,
+					      msecs_to_jiffies(CMD_TIMEOUT_MS));
+		}
+		mutex_unlock(&ctx->ring_lock);
 		v4l2_m2m_try_schedule(ctx->fh.m2m_ctx);
 	} else if (dc->cmd == V4L2_DEC_CMD_START) {
 		if (ctx->state == ST_STOPPED) {
@@ -1283,6 +1333,14 @@ static int vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd
 		v4l2_m2m_try_schedule(ctx->fh.m2m_ctx);
 	}
 	return 0;
+}
+
+static int vdec_streamoff(struct file *file, void *fh, enum v4l2_buf_type type)
+{
+	int ret = v4l2_m2m_ioctl_streamoff(file, fh, type);
+
+	fh_to_ctx(fh)->aborting = false;
+	return ret;
 }
 
 static int vdec_subscribe_event(struct v4l2_fh *fh, const struct v4l2_event_subscription *sub)
@@ -1315,7 +1373,7 @@ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
-	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
+	.vidioc_streamoff = vdec_streamoff,
 	.vidioc_try_decoder_cmd = v4l2_m2m_ioctl_try_decoder_cmd,
 	.vidioc_decoder_cmd = vdec_decoder_cmd,
 	.vidioc_subscribe_event = vdec_subscribe_event,
@@ -1455,6 +1513,7 @@ static int vdec_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct vdec_dev *vd;
+	struct resource *res;
 	unsigned int i, n = 0;
 	int ret;
 
@@ -1468,6 +1527,12 @@ static int vdec_probe(struct platform_device *pdev)
 	vd->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(vd->regs))
 		return PTR_ERR(vd->regs);
+	/* shared with other drivers: not claimed */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	if (res)
+		vd->cfg = devm_ioremap(dev, res->start, resource_size(res));
+	if (!vd->cfg)
+		dev_warn(dev, "no reset register in the device tree: a hang may last until a power cycle\n");
 	vd->irq = platform_get_irq(pdev, 0);
 	if (vd->irq < 0)
 		return vd->irq;
@@ -1503,7 +1568,7 @@ static int vdec_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_fw;
 
-	wr(vd, BIT_INT_ENABLE, 0);
+	vdec_halt(vd);		/* whatever ran before may have left it hung */
 	ret = devm_request_threaded_irq(dev, vd->irq, vdec_irq, vdec_irq_thread,
 					0, DRIVER_NAME, vd);
 	if (ret)
