@@ -1249,13 +1249,17 @@ static irqreturn_t gx_dmx_irq(int irq, void *data)
 
 /*
  * Invalidate the CPU cache over [off, off + len) of the ring before reading.
- * The csky abiv1 range ops flush the whole data cache for any piece of a
- * page or more, so sync in sub-page pieces to stay on the per-line path.
+ * With the cachev1 range ops, ranges below 64 KiB are walked line by line
+ * (a whole-cache operation is only used at 64 KiB and above), so sync in
+ * 32 KiB pieces: 16x fewer dma_sync/spin_lock calls per ring drain than the
+ * old PAGE_SIZE / 2 chunks while staying on the per-line path.
  */
+#define GX_DMX_SYNC_CHUNK	32768u
+
 static void gx_dmx_sync_for_cpu(struct gx6605s_dvb *gx, u32 off, u32 len)
 {
 	while (len) {
-		u32 n = min_t(u32, len, PAGE_SIZE / 2);
+		u32 n = min_t(u32, len, GX_DMX_SYNC_CHUNK);
 
 		dma_sync_single_for_cpu(gx->dev, gx->ring_dma + off, n, DMA_FROM_DEVICE);
 		off += n;
