@@ -1,208 +1,485 @@
-"""TKGS (Türksat Kanal Güncelleme Sistemi) table decoder.
-py -3.10 tkgs.py <capture.ts | blob.bin>   -> stdout list + tkgs_channels.csv
+"""TKGS (Türksat Kanal Güncelleme Sistemi) channel-list decoder.
 
-Format reverse-engineered from the Türksat 42E broadcast (Dec 2026); no spec used.
-Transport: PID 0x1FF5 (PMT stream_type 0x05, descriptor 0x98 "TKGS" 0x80), private
-long sections table_id 0xA7, ext 0x0000, CRC-32/MPEG, 4093-byte sections; the
-payloads of sections 0..last concatenate into one blob. The inserter resets the
-TS continuity counter at every carousel cycle (~3.6 s), so CC checkers flag it.
+  py -3.10 tkgs.py capture.ts      transport stream with PID 0x1FF5
+  py -3.10 tkgs.py blob.bin        the table's payload, already joined
 
-Blob (strings ISO 8859-9, numbers big-endian):
-  u16 len, descriptors      0x90 = lang[3] + len + list name ("09.12.2026 Güncel Listesi")
-                            0x91 = 1 byte (17 in the Dec 2026 list; list version?)
-  u24 len, satellite loop:
-    u8 len, descriptors     0xA0 = 00 00 00, len + name ("Turksat 42E"), orbital BCD u16, 0x80 = east
-    u24 len, transponder loop:
-      u8 len, descriptors   0x43 = DVB satellite_delivery_system_descriptor
-      1..n records type 0x42 (service list, split into parts when long):
-          [ts_index u16][01][part][last_part][00 00 00] then per service:
-          [sid u16][00][0x8 | desc_len u12][descriptors]
-              0x48 = DVB service_descriptor
-              0x95 = (service_index << 4) u24, lang[3], [category id u16]
-      u16 len, then per service: [channel number u16][record type 0x02 = PMT copy:
-          sid u16, 01 00 00, PCR PID u16, prog_info_len u16 + descs,
-          streams (stream_type, PID u16, es_info_len u16 + descs)]
-  u24 len, lists: per list [0x0 | len u12][0x93 lang[3] + len + name ("HD"/"SD")]
-                  [0x94 (position u16, channel number u16)]...
-  u16 len, categories: 0x92 = id u16, lang[3], len + name
-  u16 0 (empty trailing loop)
-Record = [type u8][0x8 | len u12][payload][CRC-32/MPEG over type..payload]; for
-0x42 the CRC is computed with last_part = 0 (generator quirk).
+Prints the channel list and writes it to tkgs_channels.csv.
+
+The format was reverse-engineered from the Türksat 42E broadcast (Dec 2026);
+no specification was used. Numbers are big-endian, strings are ISO 8859-9.
+
+Transport: PID 0x1FF5 (PMT stream_type 0x05, descriptor 0x98 "TKGS" 0x80)
+carries private long sections with table_id 0xA7, extension 0, CRC-32/MPEG and
+up to 4093 bytes. The payloads of sections 0..last, joined, are the blob below.
+The inserter resets the continuity counter at every carousel cycle (~3.6 s), so
+CC checkers flag this PID.
+
+  blob         u16 size, descriptors    list name (0x90), 1 byte (0x91)
+               u24 size, satellite...
+               u24 size, list...
+               u16 size, descriptors    categories (0x92)
+               u16 0                    an empty loop
+  satellite    u8 size, descriptors     name and orbital position (0xA0)
+               u24 size, transponder...
+  transponder  u8 size, descriptors     DVB satellite delivery system (0x43)
+               record 0x42...           the services, in parts when there are many
+               u16 size, then per service: u16 channel number, record 0x02
+  list         u12 size, descriptors    name (0x93), one 0x94 per entry
+  record       u8 type, u12 size, payload, CRC-32/MPEG over all of it
+
+"u12" is a 16-bit field whose top four bits are flags. The payloads of the two
+record types are described at read_services() and read_pmt(), the descriptors
+where they are decoded.
 """
+import csv
 import sys
+from dataclasses import dataclass, field
+from typing import Iterator, NamedTuple
 
-T = []
-for i in range(256):
-    c = i << 24
-    for _ in range(8):
-        c = ((c << 1) ^ 0x04c11db7) & 0xffffffff if c & 0x80000000 else (c << 1) & 0xffffffff
-    T.append(c)
+TKGS_PID = 0x1FF5
+TKGS_TABLE_ID = 0xA7
+TS_PACKET_SIZE = 188
+CSV_FILE = 'tkgs_channels.csv'
 
-def crc(x):
-    c = 0xffffffff
-    for v in x:
-        c = ((c << 8) & 0xffffffff) ^ T[(c >> 24) ^ v]
-    return c
+# descriptor tags
+DELIVERY = 0x43         # DVB satellite_delivery_system_descriptor
+SERVICE = 0x48          # DVB service_descriptor
+TABLE_NAME = 0x90
+TABLE_VERSION = 0x91    # a guess: one byte, 17 in the Dec 2026 list
+CATEGORY = 0x92
+LIST_NAME = 0x93
+LIST_ENTRY = 0x94
+SERVICE_INFO = 0x95
+SATELLITE = 0xA0
 
-def load(path):
-    d = open(path, 'rb').read()
-    if path.endswith('.bin'):
-        return d
-    buf = None; secs = {}
-    for i in range(len(d) // 188):
-        p = d[i * 188:i * 188 + 188]
-        if ((p[1] & 0x1f) << 8 | p[2]) != 0x1ff5:
+# record types
+SERVICES_RECORD = 0x42
+PMT_RECORD = 0x02
+
+SERVICE_TYPES = {
+    0x01: 'TV',
+    0x02: 'radio',
+    0x0A: 'radio(AAC)',
+    0x0C: 'data',
+    0x16: 'TV(AVC SD)',
+    0x19: 'TV(AVC HD)',
+    0x1F: 'TV(HEVC)',
+}
+
+# PMT stream types
+VIDEO = {0x01: 'mpg1v', 0x02: 'mpg2v', 0x1B: 'h264', 0x24: 'hevc'}
+AUDIO = {0x03: 'mp1a', 0x04: 'mp2a', 0x0F: 'aac', 0x11: 'latm', 0x81: 'ac3', 0x87: 'eac3'}
+OTHER = {0x05: 'sect', 0x06: 'pes', 0x86: 'scte35'}
+STREAM_TYPES = VIDEO | AUDIO | OTHER
+
+POLARISATIONS = 'HVLR'
+MODULATIONS = ('auto', 'QPSK', '8PSK', '16QAM')
+CODE_RATES = {0: '?', 1: '1/2', 2: '2/3', 3: '3/4', 4: '5/6', 5: '7/8', 6: '8/9',
+              7: '3/5', 8: '4/5', 9: '9/10', 15: '-'}
+
+
+# ---- the channel list -------------------------------------------------------
+
+@dataclass
+class Carrier:
+    """Tuning parameters, from a satellite_delivery_system_descriptor."""
+    frequency: float        # MHz
+    polarisation: str
+    symbol_rate: float      # MS/s
+    code_rate: str
+    is_s2: bool
+    modulation: str
+
+    @classmethod
+    def parse(cls, data: bytes) -> 'Carrier':
+        # frequency and symbol rate are BCD: 8 digits of 10 kHz, 7 of 100 S/s
+        flags = data[6]
+        return cls(frequency=int(data[0:4].hex()) / 100,
+                   polarisation=POLARISATIONS[flags >> 5 & 3],
+                   symbol_rate=int(data[7:11].hex()[:7]) / 10000,
+                   code_rate=CODE_RATES[data[10] & 0x0F],
+                   is_s2=bool(flags & 0x04),
+                   modulation=MODULATIONS[flags & 3])
+
+    def __str__(self) -> str:
+        parts = [f'{self.frequency:g}', self.polarisation, f'{self.symbol_rate:g}',
+                 self.code_rate, 'S2' if self.is_s2 else 'S']
+        if self.modulation != 'auto':
+            parts.append(self.modulation)
+        return ' '.join(parts)
+
+
+@dataclass
+class Stream:
+    """An elementary stream of a service."""
+    type: int
+    pid: int
+
+    def __str__(self) -> str:
+        return f'{STREAM_TYPES.get(self.type, hex(self.type))}:{self.pid:#x}'
+
+
+@dataclass
+class Service:
+    id: int
+    name: str = ''
+    provider: str = ''
+    type: int = 0
+    language: str = ''
+    category: int | None = None         # id, see ChannelTable.categories
+    number: int = 0                     # the channel number
+    pcr_pid: int = 0
+    streams: list[Stream] = field(default_factory=list)
+
+    @property
+    def type_name(self) -> str:
+        return SERVICE_TYPES.get(self.type, hex(self.type))
+
+    @property
+    def video(self) -> list[Stream]:
+        return [s for s in self.streams if s.type in VIDEO]
+
+    @property
+    def audio(self) -> list[Stream]:
+        return [s for s in self.streams if s.type in AUDIO]
+
+    @property
+    def other(self) -> list[Stream]:
+        return [s for s in self.streams if s.type not in VIDEO and s.type not in AUDIO]
+
+
+@dataclass
+class Transponder:
+    carrier: Carrier
+    services: dict[int, Service] = field(default_factory=dict)      # by service id
+
+
+@dataclass
+class Satellite:
+    name: str = '?'
+    transponders: list[Transponder] = field(default_factory=list)
+
+
+@dataclass
+class ChannelOrder:
+    """A named list ("HD", "SD") that puts channels at other positions."""
+    name: str = ''
+    positions: dict[int, int] = field(default_factory=dict)         # by channel number
+
+
+@dataclass
+class ChannelTable:
+    name: str = '?'
+    version: int | None = None
+    satellites: list[Satellite] = field(default_factory=list)
+    orders: list[ChannelOrder] = field(default_factory=list)
+    categories: dict[int, str] = field(default_factory=dict)        # names by id
+
+    @property
+    def transponders(self) -> list[Transponder]:
+        return [t for satellite in self.satellites for t in satellite.transponders]
+
+
+# ---- reading bytes ----------------------------------------------------------
+
+class Reader:
+    """A cursor over bytes. Reading past the end raises ValueError."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.pos = 0
+
+    def __bool__(self) -> bool:
+        """True while there is something left to read."""
+        return self.pos < len(self.data)
+
+    def peek(self) -> int | None:
+        """The next byte, without moving on."""
+        return self.data[self.pos] if self else None
+
+    def take(self, size: int) -> bytes:
+        end = self.pos + size
+        if end > len(self.data):
+            raise ValueError(f'{size} bytes wanted at {self.pos:#x} of {len(self.data):#x}')
+        chunk = self.data[self.pos:end]
+        self.pos = end
+        return chunk
+
+    def skip(self, size: int) -> None:
+        self.take(size)
+
+    def uint(self, size: int) -> int:
+        return int.from_bytes(self.take(size), 'big')
+
+    def uint12(self) -> int:
+        return self.uint(2) & 0x0FFF
+
+    def pid(self) -> int:
+        return self.uint(2) & 0x1FFF
+
+    def block(self, size: int) -> 'Reader':
+        """The next size bytes, as a reader of their own."""
+        return Reader(self.take(size))
+
+    def text(self) -> str:
+        """A string after its u8 length; a DVB character-set byte is dropped."""
+        raw = self.take(self.uint(1))
+        if raw and raw[0] < 0x20:
+            raw = raw[1:]
+        return raw.decode('iso8859-9', 'replace')
+
+    def descriptors(self) -> Iterator[tuple[int, 'Reader']]:
+        """Everything left, as (tag, contents) of each descriptor."""
+        while self:
+            tag = self.uint(1)
+            yield tag, self.block(self.uint(1))
+
+
+def crc32_mpeg(data: bytes) -> int:
+    """CRC-32/MPEG-2; 0 over data that ends with its own CRC."""
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = (crc << 1) ^ (0x04C11DB7 if crc & 0x80000000 else 0)
+            crc &= 0xFFFFFFFF
+    return crc
+
+
+# ---- parsing the table ------------------------------------------------------
+
+def read_record(r: Reader, expected_type: int) -> Reader:
+    """Check a record's type and CRC; return its payload."""
+    start = r.pos
+    record_type = r.uint(1)
+    r.skip(r.uint12())
+    record = bytearray(r.data[start:r.pos])
+    if record_type == SERVICES_RECORD:
+        record[7] = 0       # last_part: filled in after the CRC was computed
+    if record_type != expected_type or crc32_mpeg(record) != 0:
+        raise ValueError(f'bad record at {start:#x}: type {record_type:#x}, '
+                         f'expected {expected_type:#x}')
+    return Reader(r.data[start + 3:r.pos - 4])
+
+
+def read_services(record: Reader) -> Iterator[Service]:
+    """Record 0x42: u16 transponder index, u8 1, u8 part, u8 last_part, 3 zero
+    bytes; then per service u16 id, u8 0, u12 size, descriptors."""
+    record.skip(8)
+    while record:
+        service = Service(id=record.uint(2))
+        record.skip(1)
+        for tag, data in record.block(record.uint12()).descriptors():
+            if tag == SERVICE:
+                service.type = data.uint(1)
+                service.provider = data.text()
+                service.name = data.text()
+            elif tag == SERVICE_INFO:       # u24 index << 4, language, category
+                data.skip(3)
+                service.language = data.take(3).decode('latin-1')
+                if data:
+                    service.category = data.uint(2)
+        yield service
+
+
+def read_pmt(record: Reader, services: dict[int, Service], number: int) -> None:
+    """Record 0x02, a copy of a service's PMT: u16 service id, 3 bytes (1, 0, 0),
+    PCR PID, u12 size, descriptors; then per stream u8 type, PID, u12 size,
+    descriptors. Completes the service with it."""
+    service_id = record.uint(2)
+    service = services.setdefault(service_id, Service(service_id))
+    service.number = number
+    record.skip(3)
+    service.pcr_pid = record.pid()
+    record.skip(record.uint12())
+    service.streams = []
+    while record:
+        service.streams.append(Stream(type=record.uint(1), pid=record.pid()))
+        record.skip(record.uint12())
+
+
+def read_transponder(r: Reader) -> Transponder:
+    descriptors = dict(r.block(r.uint(1)).descriptors())
+    transponder = Transponder(Carrier.parse(descriptors[DELIVERY].data))
+    while r.peek() == SERVICES_RECORD:
+        for service in read_services(read_record(r, SERVICES_RECORD)):
+            transponder.services[service.id] = service
+    pmts = r.block(r.uint(2))
+    while pmts:
+        number = pmts.uint(2)
+        read_pmt(read_record(pmts, PMT_RECORD), transponder.services, number)
+    return transponder
+
+
+def read_satellite(r: Reader) -> Satellite:
+    satellite = Satellite()
+    for tag, data in r.block(r.uint(1)).descriptors():
+        if tag == SATELLITE:                # 3 zero bytes, name, BCD position, 0x80 = east
+            data.skip(3)
+            satellite.name = data.text()
+    transponders = r.block(r.uint(3))
+    while transponders:
+        satellite.transponders.append(read_transponder(transponders))
+    return satellite
+
+
+def read_order(r: Reader) -> ChannelOrder:
+    order = ChannelOrder()
+    for tag, data in r.block(r.uint12()).descriptors():
+        if tag == LIST_NAME:                # language, name
+            data.skip(3)
+            order.name = data.text()
+        elif tag == LIST_ENTRY:             # position, channel number
+            position, number = data.uint(2), data.uint(2)
+            order.positions[number] = position
+    return order
+
+
+def parse_table(blob: bytes) -> ChannelTable:
+    r = Reader(blob)
+    table = ChannelTable()
+
+    for tag, data in r.block(r.uint(2)).descriptors():
+        if tag == TABLE_NAME:               # language, name
+            data.skip(3)
+            table.name = data.text()
+        elif tag == TABLE_VERSION:
+            table.version = data.uint(1)
+
+    satellites = r.block(r.uint(3))
+    while satellites:
+        table.satellites.append(read_satellite(satellites))
+
+    orders = r.block(r.uint(3))
+    while orders:
+        table.orders.append(read_order(orders))
+
+    for tag, data in r.block(r.uint(2)).descriptors():
+        if tag == CATEGORY:                 # id, language, name
+            category = data.uint(2)
+            data.skip(3)
+            table.categories[category] = data.text()
+    return table
+
+
+# ---- the transport stream ---------------------------------------------------
+
+@dataclass
+class Section:
+    version: int
+    number: int
+    last_number: int
+    payload: bytes
+
+    @classmethod
+    def parse(cls, data: bytes) -> 'Section':
+        return cls(version=data[5] >> 1 & 0x1F, number=data[6], last_number=data[7],
+                   payload=data[8:-4])
+
+
+def tkgs_sections(stream: bytes) -> Iterator[Section]:
+    """The intact TKGS sections of a transport stream, in order of arrival."""
+    pending = None          # the section being collected; None until one starts
+    for start in range(0, len(stream) - TS_PACKET_SIZE + 1, TS_PACKET_SIZE):
+        packet = stream[start:start + TS_PACKET_SIZE]
+        if int.from_bytes(packet[1:3], 'big') & 0x1FFF != TKGS_PID:
             continue
-        pl = p[4:]
-        if p[1] & 0x40:
-            if buf is not None:
-                buf += pl[1:1 + pl[0]]
-                L = ((buf[1] & 0xf) << 8) | buf[2]; s = bytes(buf[:3 + L])
-                if s[0] == 0xa7 and crc(s) == 0:
-                    secs.setdefault((s[5] >> 1) & 31, {})[s[6]] = s
-            buf = bytearray(pl[1 + pl[0]:])
-        elif buf is not None:
-            buf += pl
-    for ver, ss in secs.items():
-        last = next(iter(ss.values()))[7]
-        if len(ss) == last + 1:
-            print(f"# table 0xA7 version {ver}, {last + 1} sections, all CRCs OK")
-            return b''.join(ss[k][8:-4] for k in range(last + 1))
-    sys.exit("no complete TKGS table in capture")
+        payload = packet[4:]                # this PID has no adaptation fields
+        starts_section = packet[1] & 0x40
+        if not starts_section:
+            if pending is not None:
+                pending += payload
+            continue
 
-def dvbstr(b):
-    if b and b[0] < 0x20:
-        b = b[1:]
-    return b.decode('iso8859-9', 'replace')
-
-def descs(b):
-    out = []; i = 0
-    while i + 2 <= len(b):
-        out.append((b[i], b[i + 2:i + 2 + b[i + 1]])); i += 2 + b[i + 1]
-    return out
-
-FEC = {0: '?', 1: '1/2', 2: '2/3', 3: '3/4', 4: '5/6', 5: '7/8', 6: '8/9', 7: '3/5', 8: '4/5', 9: '9/10', 15: '-'}
-def satdel(b):
-    f = b[0:4].hex(); sr = b[7:11].hex()
-    pol = 'HVLR'[(b[6] >> 5) & 3]; s2 = (b[6] >> 2) & 1
-    mod = ['auto', 'QPSK', '8PSK', '16QAM'][b[6] & 3]
-    mhz = int(f[:3]) * 1000 + int(f[3:8]) / 100          # BCD GHz: 3 + 5 digits
-    ms = int(sr[:3]) + int(sr[3:7]) / 10000              # BCD Msps: 3 + 4 digits
-    return (f"{mhz:g} {pol} {ms:g} {FEC[b[10] & 15]} {'S2' if s2 else 'S'}" + (f" {mod}" if mod != 'auto' else ''))
-
-STYPE = {1: 'TV', 2: 'radio', 0x0c: 'data', 0x16: 'TV(AVC SD)', 0x19: 'TV(AVC HD)', 0x1f: 'TV(HEVC)', 0x0a: 'radio(AAC)'}
-SCODE = {0x01: 'mpg1v', 0x02: 'mpg2v', 0x03: 'mp1a', 0x04: 'mp2a', 0x05: 'sect', 0x06: 'pes', 0x0f: 'aac',
-         0x11: 'latm', 0x1b: 'h264', 0x24: 'hevc', 0x81: 'ac3', 0x87: 'eac3', 0x86: 'scte35'}
-
-def record(b, i, want):
-    t = b[i]; L = ((b[i + 1] & 0xf) << 8) | b[i + 2]
-    r = bytearray(b[i:i + 3 + L])
-    if t == 0x42:
-        r[7] = 0        # generator quirk: CRC computed before last_part was filled in
-    assert t == want and crc(r) == 0, f"bad record at {i:#x}: type {t:#x}"
-    return bytes(b[i + 3:i + 3 + L - 4]), i + 3 + L
+        # a pointer byte, the end of the pending section, the start of the next
+        next_section = 1 + payload[0]
+        if pending is not None:
+            pending += payload[1:next_section]
+            size = 3 + (int.from_bytes(pending[1:3], 'big') & 0x0FFF)
+            section = bytes(pending[:size])
+            if section[0] == TKGS_TABLE_ID and crc32_mpeg(section) == 0:
+                yield Section.parse(section)
+        pending = bytearray(payload[next_section:])
 
 
-def parse(b):
-    """Return dict with header, satellites, transponders, services, lists, categories."""
-    out = {'hdr': [], 'sats': [], 'ts': [], 'svc': {}, 'lists': [], 'cats': {}, 'unk': []}
-    i = 0
-    L = (b[i] << 8) | b[i + 1]; out['hdr'] = descs(b[i + 2:i + 2 + L]); i += 2 + L
-    satlen = int.from_bytes(b[i:i + 3], 'big'); i += 3; satend = i + satlen
-    while i < satend:
-        dl = b[i]; sd = descs(b[i + 1:i + 1 + dl]); i += 1 + dl
-        tslen = int.from_bytes(b[i:i + 3], 'big'); i += 3; tsend = i + tslen
-        out['sats'].append(sd)
-        while i < tsend:
-            dl = b[i]; dd = descs(b[i + 1:i + 1 + dl]); i += 1 + dl
-            ts = {'deliv': dd, 'svcs': [], 'idx': None}
-            while b[i] == 0x42:
-                body, i = record(b, i, 0x42)
-                ts['idx'] = (body[0] << 8) | body[1]; ts['hdr'] = body[2:8]
-                k = 8
-                while k < len(body):
-                    sid = (body[k] << 8) | body[k + 1]; x = body[k + 2]
-                    fl = body[k + 3] >> 4; dl2 = ((body[k + 3] & 0xf) << 8) | body[k + 4]
-                    s = {'sid': sid, 'x': x, 'fl': fl, 'd': descs(body[k + 5:k + 5 + dl2]), 'ts': len(out['ts'])}
-                    for t, v in s['d']:
-                        if t == 0x48:
-                            s['type'] = v[0]; pl = v[1]; s['prov'] = dvbstr(v[2:2 + pl])
-                            s['name'] = dvbstr(v[3 + pl:3 + pl + v[2 + pl]])
-                        elif t == 0x95:
-                            h = int.from_bytes(v[0:3], 'big'); s['handle'] = h >> 4; s['hflags'] = h & 15
-                            s['lang'] = v[3:6].decode('latin-1'); s['cat'] = int.from_bytes(v[6:8], 'big') if len(v) >= 8 else None
-                    ts['svcs'].append(sid); out['svc'][(len(out['ts']), sid)] = s
-                    k += 5 + dl2
-            pl_ = (b[i] << 8) | b[i + 1]; pend = i + 2 + pl_; i += 2
-            ts['pmts'] = []
-            while i < pend:
-                ch = (b[i] << 8) | b[i + 1]
-                pb, i = record(b, i + 2, 0x02)
-                sid = (pb[0] << 8) | pb[1]
-                pcr = ((pb[5] & 0x1f) << 8) | pb[6]; pil = ((pb[7] & 0xf) << 8) | pb[8]
-                k = 9 + pil; es = []
-                while k < len(pb):
-                    st = pb[k]; epid = ((pb[k + 1] & 0x1f) << 8) | pb[k + 2]; el = ((pb[k + 3] & 0xf) << 8) | pb[k + 4]
-                    es.append((st, epid, descs(pb[k + 5:k + 5 + el]))); k += 5 + el
-                key = (len(out['ts']), sid)
-                out['svc'].setdefault(key, {'sid': sid, 'ts': len(out['ts'])})
-                out['svc'][key].update(ch=ch, pcr=pcr, es=es, pre=pb[2:5])
-                ts['pmts'].append(sid)
-            out['ts'].append(ts)
-    # lists block
-    llen = int.from_bytes(b[i:i + 3], 'big'); i += 3; lend = i + llen
-    while i < lend:
-        fl = b[i] >> 4; L = ((b[i] & 0xf) << 8) | b[i + 1]; d = descs(b[i + 2:i + 2 + L]); i += 2 + L
-        name = None; ent = []
-        for t, v in d:
-            if t == 0x93:
-                name = dvbstr(v[4:4 + v[3]]); lang = v[:3].decode('latin-1')
-            elif t == 0x94:
-                ent.append(((v[0] << 8) | v[1], (v[2] << 8) | v[3]))
-            else:
-                out['unk'].append(('list', t, v.hex()))
-        out['lists'].append((name, fl, ent))
-    # categories
-    L = (b[i] << 8) | b[i + 1]
-    for t, v in descs(b[i + 2:i + 2 + L]):
-        if t == 0x92:
-            out['cats'][(v[0] << 8) | v[1]] = dvbstr(v[6:6 + v[5]])
-    i += 2 + L
-    out['rest'] = b[i:]
-    return out
+def load_blob(path: str) -> bytes:
+    """The table's payload, from a transport stream or a .bin saved earlier."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if path.endswith('.bin'):
+        return data
+
+    versions: dict[int, dict[int, Section]] = {}
+    for section in tkgs_sections(data):
+        versions.setdefault(section.version, {})[section.number] = section
+    for version, sections in versions.items():
+        count = next(iter(sections.values())).last_number + 1
+        if len(sections) == count:
+            print(f'# table 0x{TKGS_TABLE_ID:X} version {version}, {count} sections, all CRCs OK')
+            return b''.join(sections[n].payload for n in range(count))
+    sys.exit('no complete TKGS table in capture')
 
 
-def main():
-    b = load(sys.argv[1])
-    o = parse(b)
-    name = next((dvbstr(v[4:4 + v[3]]) for t, v in o['hdr'] if t == 0x90), '?')
-    ver = next((v[0] for t, v in o['hdr'] if t == 0x91), None)
-    sat = o['sats'][0][0][1]
-    print(f"# list {name!r} (0x91 = {ver}), satellite {dvbstr(sat[4:4 + sat[3]])}, "
-          f"{len(o['ts'])} transponders, {len(o['svc'])} services, lists {[n for n, _, _ in o['lists']]}")
-    sdmap = {}
-    for n, _, ent in o['lists']:
-        if n == 'SD':
-            sdmap = {ch: pos for pos, ch in ent}
-    tsdesc = [satdel(next(v for t, v in ts['deliv'] if t == 0x43)) for ts in o['ts']]
+# ---- output -----------------------------------------------------------------
+
+class Row(NamedTuple):
+    """A channel as printed; the fields are the columns of the CSV."""
+    ch: int
+    name: str
+    type: str
+    category: str
+    transponder: str
+    sid: int
+    video: str
+    audio: str
+    other: str
+    sd_list_pos: int | str      # '=': at its own number, '': not in the SD list
+
+    def __str__(self) -> str:
+        sd_position = '' if self.sd_list_pos == '=' else f'SD-list pos {self.sd_list_pos}'
+        return (f'{self.ch:5d}  {self.name:28.28s} {self.type:11s} {self.category:13s} '
+                f'{self.transponder:22s} sid {self.sid:#06x}  '
+                f'{self.video:12s} {self.audio:24.24s} {self.other} {sd_position}')
+
+
+def channel_rows(table: ChannelTable) -> list[Row]:
+    """All channels, by number."""
+    sd_positions = next((o.positions for o in table.orders if o.name == 'SD'), {})
     rows = []
-    for s in o['svc'].values():
-        es = s.get('es', [])
-        v = next(((SCODE.get(st, hex(st)), p) for st, p, _ in es if st in (1, 2, 0x1b, 0x24)), None)
-        a = [f"{SCODE.get(st, hex(st))}:{p:#x}" for st, p, _ in es if st in (3, 4, 0x0f, 0x11, 0x81, 0x87)]
-        o_ = [f"{SCODE.get(st, hex(st))}:{p:#x}" for st, p, _ in es if st not in (1, 2, 0x1b, 0x24, 3, 4, 0x0f, 0x11, 0x81, 0x87)]
-        rows.append((s['ch'], s['name'], STYPE.get(s['type'], hex(s['type'])), o['cats'].get(s['cat'], '') if s['cat'] is not None else '',
-                     tsdesc[s['ts']], s['sid'], f"{v[0]}:{v[1]:#x}" if v else '', ' '.join(a), ' '.join(o_),
-                     sdmap.get(s['ch'], '') if sdmap.get(s['ch']) != s['ch'] else '='))
-    rows.sort()
-    with open('tkgs_channels.csv', 'w', encoding='utf-8') as f:
-        f.write('ch,name,type,category,transponder,sid,video,audio,other,sd_list_pos\n')
-        for r in rows:
-            f.write(','.join(f'"{x}"' if isinstance(x, str) and ',' in x else str(x) for x in r) + '\n')
-    for r in rows:
-        print(f"{r[0]:5d}  {r[1]:28.28s} {r[2]:11s} {r[3]:13s} {r[4]:22s} sid {r[5]:#06x}  {r[6]:12s} {r[7]:24.24s} {r[8]} {'' if r[9] == '=' else 'SD-list pos ' + str(r[9])}")
-    return o, rows
+    for transponder in table.transponders:
+        for service in transponder.services.values():
+            sd_position = sd_positions.get(service.number, '')
+            rows.append(Row(
+                ch=service.number,
+                name=service.name,
+                type=service.type_name,
+                category=table.categories.get(service.category, ''),
+                transponder=str(transponder.carrier),
+                sid=service.id,
+                video=str(service.video[0]) if service.video else '',
+                audio=' '.join(map(str, service.audio)),
+                other=' '.join(map(str, service.other)),
+                sd_list_pos='=' if sd_position == service.number else sd_position))
+    return sorted(rows)
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit('usage: tkgs.py capture.ts | blob.bin')
+    table = parse_table(load_blob(sys.argv[1]))
+    rows = channel_rows(table)
+
+    with open(CSV_FILE, 'w', encoding='utf-8') as f:
+        writer = csv.writer(f, lineterminator='\n')
+        writer.writerow(Row._fields)
+        writer.writerows(rows)
+
+    print(f'# list {table.name!r} (0x91 = {table.version}), '
+          f'satellite {table.satellites[0].name}, {len(table.transponders)} transponders, '
+          f'{len(rows)} services, lists {[order.name for order in table.orders]}')
+    for row in rows:
+        print(row)
 
 
 if __name__ == '__main__':
-    o, rows = main()
+    main()
