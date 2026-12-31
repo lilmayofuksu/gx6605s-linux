@@ -325,9 +325,29 @@ static void vdec_gdi_close(struct vdec_dev *vd)
 
 static void vdec_halt(struct vdec_dev *vd)
 {
+	int i;
+
 	wr(vd, BIT_INT_ENABLE, 0);
 	vdec_gdi_close(vd);
 	wr(vd, BIT_CODE_RUN, 0);
+	wr(vd, BIT_INT_REASON, 0);
+	wr(vd, BIT_INT_CLEAR, 1);
+	wr(vd, BIT_AXI_SRAM_USE, 0);
+	/*
+	 * A command timeout leaves the BODA ("BIT") core hung in the middle
+	 * of its firmware (BUSY still set); the short reset pulse used at
+	 * boot did not stop it, and even reloading the module kept the old
+	 * PC/busy.  Hold the code reset for a few ms and clear the interrupt
+	 * and AXI state so the next boot starts from a clean core without a
+	 * power cycle.
+	 */
+	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) | 1);
+	for (i = 0; i < 100 && rd(vd, BIT_BUSY); i++)
+		mdelay(1);
+	mdelay(5);
+	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) & ~1);
+	udelay(500);
+	wr(vd, GDI_BUS_CTRL, 0);	/* reopen: a close stays latched */
 }
 
 /* boot the firmware with the session's codec chunk and open instance 0 */
@@ -357,9 +377,13 @@ static int vdec_boot(struct vdec_ctx *ctx)
 	wr(vd, BIT_FRAME_MEM_CTRL, 1 << 2);	/* CbCr interleaved */
 	for (i = 0; i < BOOT_WORDS; i++)
 		wr(vd, BIT_CODE_DOWN, (i << 16) | boot[i]);
+	wr(vd, BIT_INT_REASON, 0);
+	wr(vd, BIT_INT_CLEAR, 1);
+	wr(vd, BIT_AXI_SRAM_USE, 0);
 	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) | 1);
-	udelay(10);
+	mdelay(5);
 	wr(vd, BIT_CODE_RESET, rd(vd, BIT_CODE_RESET) & ~1);
+	udelay(500);
 	wr(vd, BIT_BUSY, 1);
 	wr(vd, BIT_CODE_RUN, 1);
 	if (vdec_wait_idle(vd, "boot"))
