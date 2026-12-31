@@ -137,6 +137,7 @@
 
 #define BS_SIZE			SZ_1M		/* bitstream ring */
 #define BS_GUARD		1024
+#define BS_BLOCK		512		/* the firmware reads whole blocks */
 #define MAX_FB			32
 #define META_FIFO		256
 #define CMD_TIMEOUT_MS		1500
@@ -201,7 +202,7 @@ struct vdec_ctx {
 	bool booted;		/* firmware booted and instance open */
 	bool draining;		/* V4L2_DEC_CMD_STOP received */
 	bool eos_set;		/* STREAM_END given to the firmware */
-	bool waiting_data;	/* PIC_RUN stalled on an empty ring */
+	bool waiting_data;	/* the command is stalled: less than a block in the ring */
 	bool aborting;		/* job_abort was called, streamoff not done yet */
 	int cmd;		/* outstanding command, 0 = none */
 
@@ -815,6 +816,39 @@ static void vdec_stream_end(struct vdec_ctx *ctx)
 	ctx->eos_set = true;
 }
 
+static bool vdec_starved(struct vdec_ctx *ctx)
+{
+	return ctx->cmd && !ctx->eos_set && ring_used(ctx) < BS_BLOCK;
+}
+
+/*
+ * The running command is short of stream data: give it what there is, mark
+ * the end, or let it wait (without the watchdog) for the next OUTPUT buffer.
+ * The firmware reports an empty ring once; after that, less than a block of
+ * new data neither wakes it nor makes it report again. Returns false if no
+ * data can come any more. Caller holds ring_lock.
+ */
+static bool vdec_feed(struct vdec_ctx *ctx)
+{
+	struct vdec_dev *vd = ctx->vdev;
+
+	ctx->waiting_data = false;
+	if (!ctx->aborting)
+		ring_fill(ctx);
+	if (vdec_starved(ctx)) {
+		if (ctx->aborting)
+			return false;
+		if (!ctx->draining) {
+			ctx->waiting_data = true;
+			cancel_delayed_work(&vd->watchdog);
+			return true;
+		}
+		vdec_stream_end(ctx);
+	}
+	mod_delayed_work(system_wq, &vd->watchdog, msecs_to_jiffies(CMD_TIMEOUT_MS));
+	return true;
+}
+
 static void vdec_job_done(struct vdec_ctx *ctx)
 {
 	cancel_delayed_work(&ctx->vdev->watchdog);
@@ -856,19 +890,8 @@ static irqreturn_t vdec_irq_thread(int irq, void *data)
 		return IRQ_HANDLED;
 
 	if (reason & BIT(INT_BUF_EMPTY)) {
-		/* PIC_RUN needs more stream: feed it or mark the end */
 		mutex_lock(&ctx->ring_lock);
-		if (!ring_fill(ctx)) {
-			if (ctx->draining) {
-				vdec_stream_end(ctx);
-			} else if (ctx->aborting) {
-				/* no more data will come, and job_abort is over */
-				stalled = true;
-			} else {
-				ctx->waiting_data = true;
-				cancel_delayed_work(&vd->watchdog);
-			}
-		}
+		stalled = !vdec_feed(ctx);
 		mutex_unlock(&ctx->ring_lock);
 	}
 
@@ -894,8 +917,14 @@ static void vdec_watchdog(struct work_struct *work)
 	struct vdec_dev *vd = container_of(to_delayed_work(work),
 					   struct vdec_dev, watchdog);
 	struct vdec_ctx *ctx = vd->active;
+	bool ok;
 
-	if (!ctx || !ctx->cmd || ctx->waiting_data)
+	if (!ctx || !ctx->cmd)
+		return;
+	mutex_lock(&ctx->ring_lock);
+	ok = ctx->waiting_data || (vdec_starved(ctx) && vdec_feed(ctx));
+	mutex_unlock(&ctx->ring_lock);
+	if (ok)
 		return;
 	dev_err(vd->dev, "command %d timed out: PC %#x busy %u reason %#x MSG %08x %08x %08x\n",
 		ctx->cmd, rd(vd, BIT_CUR_PC), rd(vd, BIT_BUSY),
@@ -972,9 +1001,9 @@ static void vdec_device_run(void *priv)
 }
 
 /*
- * A PIC_RUN stalled on an empty ring never completes by itself: end it. One
- * that still runs may stall later, after this was called; the interrupt
- * thread then ends it.
+ * A command stalled on an empty ring never completes by itself: end it. One
+ * that still runs may stall later, after this was called; vdec_feed's caller
+ * then ends it.
  */
 static void vdec_job_abort(void *priv)
 {
@@ -983,7 +1012,7 @@ static void vdec_job_abort(void *priv)
 
 	mutex_lock(&ctx->ring_lock);
 	ctx->aborting = true;
-	stalled = ctx->cmd && ctx->waiting_data;
+	stalled = vdec_starved(ctx);
 	ctx->waiting_data = false;
 	mutex_unlock(&ctx->ring_lock);
 	if (stalled)
@@ -1048,13 +1077,10 @@ static void vdec_buf_queue(struct vb2_buffer *vb)
 				 vb->index, ctx->hw_flg, ctx->user_owned);
 		return;
 	}
-	/* a stalled PIC_RUN waits for this */
+	/* a stalled command waits for this */
 	mutex_lock(&ctx->ring_lock);
-	if (ctx->waiting_data && ring_fill(ctx)) {
-		ctx->waiting_data = false;
-		schedule_delayed_work(&vd->watchdog,
-				      msecs_to_jiffies(CMD_TIMEOUT_MS));
-	}
+	if (vdec_starved(ctx))
+		vdec_feed(ctx);
 	mutex_unlock(&ctx->ring_lock);
 }
 
@@ -1311,13 +1337,8 @@ static int vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd
 		}
 		mutex_lock(&ctx->ring_lock);
 		ctx->draining = true;
-		if (ctx->waiting_data) {
-			/* a stalled PIC_RUN waits for data that will not come */
-			ctx->waiting_data = false;
-			vdec_stream_end(ctx);
-			schedule_delayed_work(&ctx->vdev->watchdog,
-					      msecs_to_jiffies(CMD_TIMEOUT_MS));
-		}
+		if (vdec_starved(ctx))
+			vdec_feed(ctx);
 		mutex_unlock(&ctx->ring_lock);
 		v4l2_m2m_try_schedule(ctx->fh.m2m_ctx);
 	} else if (dc->cmd == V4L2_DEC_CMD_START) {
